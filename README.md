@@ -1,0 +1,228 @@
+# OpsPilot
+
+Copiloto de plantão para suporte e resposta a incidentes. O projeto acompanha a **Unidade 2 — Padrões de Raciocínio e Execução** da disciplina *Criação de Agentes Autônomos* (pós-graduação).
+
+O objetivo desta etapa não é só chamar um modelo de linguagem. É transformar o modelo em um agente que raciocina, usa ferramentas, altera estado operacional e deixa um rastro auditável: resposta, trace e métricas.
+
+A Unidade 1 ensinou o processo (contexto, constitution, Spec-Driven Development, guardrails). A Unidade 2 aplica esse processo ao próprio OpsPilot: ReAct, Plan-and-Execute, Reflection, arena, bench e API HTTP.
+
+## O que o sistema faz
+
+Um plantonista pergunta, em linguagem natural, o que está acontecendo na operação. O agente consulta alertas, abre incidentes e resolve incidentes. A mesma capacidade aparece em três portas:
+
+| Porta | Comando / rota | Uso |
+|-------|----------------|-----|
+| Arena | `npm run arena` | Comparar estratégias no mesmo pedido, com trace e métricas |
+| Bench | `npm run bench` | Bateria fixa C1/C2/C3; acerto conferido no **estado do store** |
+| API | `POST /chat` | Cliente HTTP envia `message` e recebe `{ answer, trace, metrics }` |
+
+Seed de estudo: 5 serviços e 6 alertas (3 `firing`, 3 `resolved`). Persistência local atual: JSON em `data/` (runtime em `data/opspilot.json`, ignorado pelo Git). O contrato `IStore` também tem implementação em memória (testes/bench) e PostgreSQL via Sequelize.
+
+## Conceitos da Unidade 2 aplicados aqui
+
+### Interface única de raciocínio
+
+Toda estratégia implementa `ReasoningStrategy`:
+
+```text
+name + run(input) → { answer, trace, metrics }
+```
+
+O restante do sistema não precisa saber se por baixo está ReAct, Plan-and-Execute ou Reflection. Trocar o padrão não exige reescrever tools, store ou HTTP.
+
+### Trace e métricas
+
+O trace é a trilha tipada da decisão:
+
+`thought` → `action` → `observation` → `plan` → `critique` → `answer`
+
+Eventos `action` carregam a tool e os argumentos. Métricas: `llmCalls` e `latencyMs`. Sem isso, uma resposta “bonita” pode esconder que o agente alterou o estado errado.
+
+### ReAct (Reason + Act)
+
+Ciclo pensamento → ação → observação, repetido até haver base para responder. Adequado quando o caminho não é conhecido de antemão: uma consulta revela um alerta, o alerta aponta o próximo passo.
+
+Limite: trabalha um passo por vez; pode alongar ou repetir investigação. No código: `src/strategies/react.ts` (`createReactAgent` do LangGraph).
+
+### Plan-and-Execute
+
+Separa planejar e agir:
+
+1. **Planner** gera uma lista estruturada de passos (teto de 8).
+2. **Executor** executa um passo por vez com as tools.
+3. **Replanner** decide `ajudar` / `seguir` / `encerrar` depois de cada passo.
+
+Útil em pedidos com ordem explícita (“abra três incidentes e resolva o primeiro”). Custa mais chamadas ao modelo. Se o plano não preservar literais do pedido (nomes, `sev2`, ordem), o texto final pode parecer certo e o store ficar errado.
+
+Código: `src/strategies/plan-execute.ts` (`name = "plan-and-execute"`).
+
+### Reflection
+
+Não é uma terceira estratégia isolada. É um decorator: `withReflection(strategy)` envolve qualquer `ReasoningStrategy`.
+
+Depois da resposta da base, um crítico (mesmo modelo, saída `{ approved, feedback }`) avalia a resposta **contra as observações do trace**. Se reprovar, a base roda de novo com o feedback no contexto. Para em `approved` ou `maxReflections` (padrão 2). Cada crítica vira evento `critique`; as métricas somam as chamadas extras.
+
+Na arena os nomes são `reflect:react` e `reflect:plan-and-execute`. Na API HTTP a reflexão entra pelo flag `reflect: true`, não por esses nomes.
+
+Código: `src/strategies/reflect.ts`.
+
+### Arena
+
+A arena submete o **mesmo input** a uma ou mais estratégias e imprime trace + métricas lado a lado. Serve para ver diferença de caminho e de custo, não só a frase final.
+
+Comando da aula:
+
+```bash
+npm run arena -- "abra tres incidentes sev2 para os alertas do checkout, payment e catalog, nessa ordem, e resolva o primeiro" --strategies plan-and-execute
+```
+
+O parse aceita o pedido como argumento posicional. `--input` continua válido e prevalece. `--strategies` é obrigatório.
+
+### Bench
+
+Três cenários × duas estratégias (`react`, `plan-and-execute`):
+
+| ID | Tipo | Pedido | Acerto |
+|----|------|--------|--------|
+| C1 | direto | quantos alertas críticos estão disparando? | 2 críticos firing, nenhum incidente novo, resposta cita `2` |
+| C2 | estruturado | abrir 3 incidentes sev2 em ordem e resolver o primeiro | store com 3 incidentes `high`, ordem checkout → payment → catalog, só o primeiro `resolved` |
+| C3 | dinâmico | incidente no alerta firing mais antigo e quantos sobraram | um incidente em `payment-api` e a resposta cita os restantes |
+
+O gabarito olha o **estado do store**, não só o texto. `miss` = rodou e errou o estado. `ERROR` = a estratégia nem devolveu resultado (por exemplo HTTP 400 do provedor). Resultados de LLM podem oscilar entre corridas (*flake*): às vezes a API falha, às vezes o replanner alonga o plano. `temperature: 0` reduz variação, mas não elimina flake em tool calling via OpenRouter.
+
+### API HTTP
+
+`POST /chat` é a porta pública do agente:
+
+```json
+{ "message": "liste alertas ativos", "strategy": "react", "reflect": false }
+```
+
+- `strategy` omitido → `react`
+- `reflect` omitido → `false`
+- `200` `{ answer, trace, metrics }`
+- `400` body inválido (issues do Zod)
+- `422` estratégia fora do registry
+- `504` se a execução passar de 180s
+
+O registry (`src/agents/index.ts`) mapeia nome → estratégia. Estratégia nova = uma entrada no registry; a rota não muda. Testes de integração usam estratégia fake determinística, sem rede.
+
+## Como o projeto foi construído
+
+O fluxo obrigatório é Spec-Driven Development com Spec Kit:
+
+```text
+/speckit.specify → /speckit.plan → /speckit.tasks → /speckit.implement
+```
+
+Cada fatia deixa artefatos em `specs/`:
+
+| Spec | O que entrou |
+|------|----------------|
+| `001-reasoning-nucleus` | `ReasoningStrategy`, tools, ReAct, Plan-and-Execute, arena, seed |
+| `002-arena-cli-parse` | Pedido posicional na CLI; o comando da aula deixa de cair no input default |
+| `003-reflection-layer` | `withReflection`, crítico, `reflect:*` na arena |
+| `004-chat-api` | `POST /chat`, registry, timeout, testes HTTP sem rede |
+
+A constitution (`specs/constitution.md` e `.specify/memory/constitution.md`) fixa: agente no centro, MVC, Zod na fronteira, erros de domínio, teste junto da lógica, sem segredo no Git, spec antes de código.
+
+No Cursor, a memória permanente do projeto está em `.cursor/rules/opspilot.mdc` (equivalente ao `copilot-instructions.md` da aula) e as permissões de terminal em `.cursor/permissions.json`.
+
+Durante o desenvolvimento, um desvio importante apareceu na arena: o parse só lia `--input`, então o comando da aula (texto solto + `--strategies`) rodava o default “Quais serviços têm alertas ativos?”. A spec 002 corrigiu o contrato da CLI. Outro ajuste foi alinhar pastas ao mapa da aula (`llm/`, `strategies/`, `tools/`, `store/`) para estudo, sem mudar o comportamento.
+
+## Arquitetura
+
+```text
+HTTP (src/http) ─┐
+Arena / Bench  ──┼→ registry / estratégia → tools → store
+                 │         ↑
+                 │    llm/factory (OpenRouter)
+                 └→ trace + metrics
+```
+
+```text
+src/
+├── llm/factory.ts          createModel() — OpenRouter, temperature 0
+├── strategies/             react, plan-execute, reflect
+├── agents/index.ts         registry nome → estratégia
+├── tools/                  list_alerts, open_incident, resolve_incident
+├── store/                  IStore: memória, JSON, Postgres, seed
+├── models/                 Sequelize (services, alerts, incidents)
+├── domain/                 tipos e erros
+├── trace/                  montagem do trace a partir das mensagens
+├── http/                   Express, schema Zod, POST /chat
+├── arena.ts                CLI de comparação
+├── bench.ts                C1/C2/C3
+└── index.ts                sobe o servidor HTTP (npm run dev)
+```
+
+Camadas: controller (HTTP/CLI) → estratégia/domínio → store/models. Entrada externa passa por Zod. Erros previsíveis são classes (`UnknownStrategyError`, `ChatTimeoutError`, `ConfigError`, …) traduzidas na borda.
+
+## Stack
+
+- Node.js 22, TypeScript ESM, `strict: true`
+- LangChain / LangGraph → OpenRouter (`ChatOpenAI`)
+- Zod na fronteira
+- Express 5
+- Sequelize + PostgreSQL (`pg`); JSON/memória para o fluxo local da Unidade 2
+- Testes: `node:test` via `tsx`
+- Sem `dotenv`: variáveis via `--env-file=.env`
+
+## Como rodar
+
+```bash
+npm install
+copy .env.example .env
+```
+
+Preencha `OPENROUTER_API_KEY` e `OPENROUTER_MODEL` no `.env`. Não commite esse arquivo.
+
+```bash
+npm run seed
+npm test
+npm run typecheck
+```
+
+Arena:
+
+```bash
+npm run arena -- "Quais serviços têm alertas ativos?" --strategies react,plan-and-execute
+npm run arena -- --strategies reflect:react --input "liste alertas firing"
+```
+
+Bench (chama o LLM de verdade):
+
+```bash
+npm run bench
+npm run bench -- --scenario C2
+npm run bench -- --no-replanner
+```
+
+API:
+
+```bash
+npm run dev
+```
+
+Em outro terminal (PowerShell):
+
+```powershell
+curl.exe -s -X POST http://localhost:3000/chat -H "Content-Type: application/json" -d "{\"message\":\"liste alertas ativos\"}"
+curl.exe -s -X POST http://localhost:3000/chat -H "Content-Type: application/json" -d "{\"message\":\"liste alertas ativos\",\"strategy\":\"plan-and-execute\",\"reflect\":true}"
+```
+
+Porta padrão: `3000` (ou `PORT`). Timeout da API: 180 segundos.
+
+## Testes
+
+`npm test` cobre store, trace, parse da arena, decorator de reflexão, checks do bench e integração HTTP com estratégia fake. Esses testes não dependem de OpenRouter.
+
+Arena, bench e `POST /chat` em `npm run dev` usam o modelo real e precisam do `.env`.
+
+## Fora desta unidade
+
+Ainda não entram, e ficam para as unidades seguintes do material: MCP, memória episódica/semântica, orçamento de contexto, grafo de produção com roteador, observabilidade persistida, War Room e multiagentes.
+
+## Licença e uso
+
+Repositório privado de estudo. Não inclui chave de API.
