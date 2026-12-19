@@ -1,0 +1,64 @@
+---
+description: Memória de projeto do OpsPilot (equivalente a .github/copilot-instructions.md)
+alwaysApply: true
+---
+
+# OpsPilot
+
+Copiloto de plantão que gerencia alertas e incidentes de produção. A API é um agente LangChain/LangGraph sobre OpenRouter.
+
+## Stack
+
+- Node.js 22.23.2
+- TypeScript ESM (`"type": "module"`) com `strict: true`
+- `zod` na fronteira (HTTP/CLI) para validar entrada e saída
+- Testes com `node:test` via `tsx`
+- Express; PostgreSQL via Sequelize (`pg`)
+
+## Comandos
+
+```bash
+npm run dev        # tsx --env-file=.env src/index.ts
+npm run arena      # tsx --env-file=.env src/arena.ts
+npm run bench      # tsx --env-file=.env src/bench.ts
+npm test           # node --env-file=.env --import tsx --test "src/**/*.test.ts"
+npm run typecheck  # tsc --noEmit
+```
+
+Não instalar `dotenv`. Variáveis vêm de `--env-file` do Node.
+
+## Pastas (`src/`)
+
+Alinhado à aula: uma responsabilidade por pasta.
+
+- `llm/factory.ts` — `createModel()` (OpenRouter)
+- `strategies/` — `react`, `plan-execute`, `reflect`
+- `agents/index.ts` — registry nome → estratégia; `reflect` aplica `withReflection`
+- `http/` — `POST /chat` (Express + zod)
+- `tools/` — `list-alerts`, `open-incident`, `resolve-incident` + `index.ts` (`createTools`)
+- `store/` — `IStore`, memória, JSON, Postgres, seed
+- `models/` — Sequelize (tabelas)
+- `domain/`, `trace/` — tipos/erros e formatação de trace
+- `arena.ts`, `bench.ts` — CLI; `index.ts` — sobe o servidor HTTP (`npm run dev`)
+
+## Convenções
+
+- Camadas MVC: Model (`models/`), persistência (`store/`), Controller (`arena.ts`); nada salta camadas.
+- Toda entrada externa é validada com zod.
+- Erros de domínio são classes; tradução HTTP só na borda.
+- Lógica nova nasce com teste (`node:test`).
+- `npm run typecheck` e `npm test` sempre verdes antes de commit.
+- Nunca commitar secrets; nunca ler `.env` (usar `.env.example`).
+- Preferir funções puras; efeitos só nas bordas.
+
+## Fluxo (Spec Kit)
+
+Ordem obrigatória; specs versionadas em `specs/`. Sem spec, sem implementação.
+
+```
+speckit.specify → speckit.plan → speckit.tasks → speckit.implement
+```
+
+<!-- SPECKIT START -->
+Plano vigente: `specs/004-chat-api/plan.md`.
+<!-- SPECKIT END -->

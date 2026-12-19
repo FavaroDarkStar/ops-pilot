@@ -1,0 +1,23 @@
+{
+  "terminalAllowlist": [
+    "npm run",
+    "npm test",
+    "npx tsc",
+    "node",
+    "git status",
+    "git diff",
+    "git add",
+    "git commit"
+  ],
+  "autoRun": {
+    "allow_instructions": [
+      "Allow npm run, npm test, npx tsc, node, git status, git diff, git add and git commit without asking."
+    ],
+    "block_instructions": [
+      "Always require approval for git push, including git push --force, git push -f, and git push --force-with-lease.",
+      "Always require approval for recursive deletes: rm -rf, rmdir /s, Remove-Item -Recurse, Remove-Item -Force, del /s.",
+      "Always require approval for privilege elevation: sudo, Start-Process -Verb RunAs, runas.",
+      "Always require approval for reading secrets: any command that prints .env or .env.* (Get-Content, gc, type, cat, less, more, head, tail, Select-String, findstr, Get-Content -Raw)."
+    ]
+  }
+}
