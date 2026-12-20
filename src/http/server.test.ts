@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { createRegistry, resolveStrategy } from "../agents/index.js";
 import type { ReasoningStrategy, StrategyResult } from "../domain/types.js";
+import { MemoryConversationStore } from "../store/memory-conversation-store.js";
 import type { CriticFn } from "../strategies/reflect.js";
 
 import { createApp, type ChatAppDeps } from "./server.js";
@@ -45,11 +46,16 @@ function fakeStrategy(options?: {
   };
 }
 
+type TestChatDeps = Omit<ChatAppDeps, "conversations"> & {
+  conversations?: MemoryConversationStore;
+};
+
 async function withServer(
-  deps: ChatAppDeps,
-  run: (baseUrl: string) => Promise<void>,
+  deps: TestChatDeps,
+  run: (baseUrl: string, conversations: MemoryConversationStore) => Promise<void>,
 ): Promise<void> {
-  const app = createApp(deps);
+  const conversations = deps.conversations ?? new MemoryConversationStore();
+  const app = createApp({ ...deps, conversations });
   const server = app.listen(0);
   await new Promise<void>((resolve, reject) => {
     server.once("listening", () => resolve());
@@ -57,7 +63,7 @@ async function withServer(
   });
   const address = server.address() as AddressInfo;
   try {
-    await run(`http://127.0.0.1:${address.port}`);
+    await run(`http://127.0.0.1:${address.port}`, conversations);
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
@@ -79,6 +85,18 @@ async function postChat(
   return { status: response.status, json };
 }
 
+function metricsOf(json: Record<string, unknown>): {
+  llmCalls: number;
+  latencyMs: number;
+  historyMessages: number;
+} {
+  return json.metrics as {
+    llmCalls: number;
+    latencyMs: number;
+    historyMessages: number;
+  };
+}
+
 test("US1: POST /chat happy path with fake react strategy", async () => {
   const react = fakeStrategy({ name: "react", answer: "alertas ok" });
   await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
@@ -86,9 +104,12 @@ test("US1: POST /chat happy path with fake react strategy", async () => {
     const { status, json } = await postChat(baseUrl, { message: "liste alertas ativos" });
     assert.equal(status, 200);
     assert.equal(json.answer, "alertas ok");
+    assert.equal(typeof json.conversationId, "string");
+    assert.ok(String(json.conversationId).length > 0);
     assert.ok(Array.isArray(json.trace));
-    assert.equal(typeof (json.metrics as { llmCalls: number }).llmCalls, "number");
-    assert.equal(typeof (json.metrics as { latencyMs: number }).latencyMs, "number");
+    assert.equal(typeof metricsOf(json).llmCalls, "number");
+    assert.equal(typeof metricsOf(json).latencyMs, "number");
+    assert.equal(metricsOf(json).historyMessages, 0);
     assert.deepEqual(react.calls, ["liste alertas ativos"]);
     assert.ok(Date.now() - started < 5000);
   });
@@ -127,8 +148,7 @@ test("US1: reflect true runs withReflection and adds critic cost", async () => {
       });
       assert.equal(status, 200);
       assert.equal(json.answer, "base");
-      const metrics = json.metrics as { llmCalls: number };
-      assert.equal(metrics.llmCalls, 2);
+      assert.equal(metricsOf(json).llmCalls, 2);
       const trace = json.trace as Array<{ type: string }>;
       assert.ok(trace.some((event) => event.type === "critique"));
     },
@@ -248,4 +268,208 @@ test("strategy runtime error maps to 500 without stack", async () => {
     assert.equal(json.message, "boom");
     assert.equal("stack" in json, false);
   });
+});
+
+test("008 US1: first turn creates conversation and persists user+assistant", async () => {
+  const react = fakeStrategy({ answer: "primeiro" });
+  const conversations = new MemoryConversationStore();
+  await withServer(
+    { registry: createRegistry({ react }), conversations },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, { message: "liste incidentes" });
+      assert.equal(status, 200);
+      const conversationId = String(json.conversationId);
+      assert.match(conversationId, /^conv-/);
+      assert.equal(metricsOf(json).historyMessages, 0);
+      const stored = await conversations.lastMessages(conversationId, 12);
+      assert.deepEqual(
+        stored.map((message) => [message.role, message.content]),
+        [
+          ["user", "liste incidentes"],
+          ["assistant", "primeiro"],
+        ],
+      );
+    },
+  );
+});
+
+test("008 US1: second turn reuses conversationId and injects history", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const first = await postChat(baseUrl, { message: "liste incidentes" });
+    const conversationId = String(first.json.conversationId);
+    const second = await postChat(baseUrl, {
+      message: "e os criticos?",
+      conversationId,
+    });
+    assert.equal(second.status, 200);
+    assert.equal(second.json.conversationId, conversationId);
+    assert.equal(metricsOf(second.json).historyMessages, 2);
+    assert.equal(react.calls.length, 2);
+    assert.match(react.calls[1] ?? "", /user: liste incidentes/);
+    assert.match(react.calls[1] ?? "", /assistant: ok/);
+    assert.match(react.calls[1] ?? "", /Pedido atual:\ne os criticos\?/);
+  });
+});
+
+test("008 US1: conversations stay isolated", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const first = await postChat(baseUrl, { message: "conversa A" });
+    const second = await postChat(baseUrl, { message: "conversa B" });
+    const idA = String(first.json.conversationId);
+    const idB = String(second.json.conversationId);
+    assert.notEqual(idA, idB);
+
+    await postChat(baseUrl, { message: "continua A", conversationId: idA });
+    const continued = react.calls.at(-1) ?? "";
+    assert.match(continued, /conversa A/);
+    assert.equal(continued.includes("conversa B"), false);
+  });
+});
+
+test("008 US1: unknown conversationId returns 404 without running strategy", async () => {
+  const react = fakeStrategy();
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const { status, json } = await postChat(baseUrl, {
+      message: "oi",
+      conversationId: "conv-missing",
+    });
+    assert.equal(status, 404);
+    assert.equal(json.error, "conversation_not_found");
+    assert.equal(json.conversationId, "conv-missing");
+    assert.deepEqual(react.calls, []);
+  });
+});
+
+test("008 US1: invalid conversationId returns 400 without running strategy", async () => {
+  const react = fakeStrategy();
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const empty = await postChat(baseUrl, { message: "oi", conversationId: "" });
+    assert.equal(empty.status, 400);
+    const spaces = await postChat(baseUrl, { message: "oi", conversationId: "   " });
+    assert.equal(spaces.status, 400);
+    const wrongType = await postChat(baseUrl, { message: "oi", conversationId: 12 });
+    assert.equal(wrongType.status, 400);
+    assert.deepEqual(react.calls, []);
+  });
+});
+
+test("008 US3: history window injects at most 12 previous messages", async () => {
+  const react = fakeStrategy({ answer: "turno" });
+  const conversations = new MemoryConversationStore();
+  const conversationId = await conversations.create();
+  for (let index = 1; index <= 7; index += 1) {
+    await conversations.append(conversationId, "user", `u${index}`);
+    await conversations.append(conversationId, "assistant", `a${index}`);
+  }
+
+  await withServer(
+    { registry: createRegistry({ react }), conversations },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "proximo",
+        conversationId,
+      });
+      assert.equal(status, 200);
+      assert.equal(metricsOf(json).historyMessages, 12);
+      const input = react.calls[0] ?? "";
+      assert.equal(input.includes("u1"), false);
+      assert.equal(input.includes("a1"), false);
+      assert.match(input, /user: u2/);
+      assert.match(input, /assistant: a7/);
+      const stored = await conversations.lastMessages(conversationId, 20);
+      assert.equal(stored.length, 16);
+      assert.equal(stored[0]?.content, "u1");
+    },
+  );
+});
+
+test("008 US3: 1 to 12 stored messages are all injected in order", async () => {
+  const react = fakeStrategy({ answer: "turno" });
+  const conversations = new MemoryConversationStore();
+  const conversationId = await conversations.create();
+  await conversations.append(conversationId, "user", "primeira");
+  await conversations.append(conversationId, "assistant", "resposta");
+
+  await withServer(
+    { registry: createRegistry({ react }), conversations },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "segunda",
+        conversationId,
+      });
+      assert.equal(status, 200);
+      assert.equal(metricsOf(json).historyMessages, 2);
+      const input = react.calls[0] ?? "";
+      const userAt = input.indexOf("user: primeira");
+      const assistantAt = input.indexOf("assistant: resposta");
+      assert.ok(userAt >= 0);
+      assert.ok(assistantAt > userAt);
+    },
+  );
+});
+
+test("008 US4: timeout does not persist the failed turn", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const conversations = new MemoryConversationStore();
+  await withServer(
+    { registry: createRegistry({ react }), conversations },
+    async (baseUrl) => {
+      const first = await postChat(baseUrl, { message: "abre" });
+      const conversationId = String(first.json.conversationId);
+      const slow = fakeStrategy({ delayMs: 120 });
+      await withServer(
+        {
+          registry: createRegistry({ react: slow }),
+          conversations,
+          timeoutMs: 40,
+        },
+        async (slowUrl) => {
+          const timedOut = await postChat(slowUrl, {
+            message: "nao grave",
+            conversationId,
+          });
+          assert.equal(timedOut.status, 504);
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const stored = await conversations.lastMessages(conversationId, 12);
+      assert.deepEqual(
+        stored.map((message) => message.content),
+        ["abre", "ok"],
+      );
+    },
+  );
+});
+
+test("008 US4: strategy error does not persist the failed turn", async () => {
+  const ok = fakeStrategy({ answer: "ok" });
+  const conversations = new MemoryConversationStore();
+  await withServer(
+    { registry: createRegistry({ react: ok }), conversations },
+    async (baseUrl) => {
+      const first = await postChat(baseUrl, { message: "abre" });
+      const conversationId = String(first.json.conversationId);
+      const failing = fakeStrategy({ fail: new Error("boom") });
+      await withServer(
+        { registry: createRegistry({ react: failing }), conversations },
+        async (failUrl) => {
+          const failed = await postChat(failUrl, {
+            message: "nao grave",
+            conversationId,
+          });
+          assert.equal(failed.status, 500);
+        },
+      );
+      const stored = await conversations.lastMessages(conversationId, 12);
+      assert.deepEqual(
+        stored.map((message) => [message.role, message.content]),
+        [
+          ["user", "abre"],
+          ["assistant", "ok"],
+        ],
+      );
+    },
+  );
 });

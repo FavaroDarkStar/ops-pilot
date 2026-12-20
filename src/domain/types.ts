@@ -2,6 +2,7 @@ export type AlertStatus = "firing" | "resolved";
 export type Severity = "critical" | "high" | "medium" | "low";
 export type IncidentStatus = "open" | "resolved";
 export type ServiceTier = "critical" | "high" | "standard";
+export type MessageRole = "user" | "assistant";
 export type TraceEventType =
   | "thought"
   | "action"
@@ -45,6 +46,13 @@ export interface SeedPayload {
   runbooks: Runbook[];
 }
 
+export interface ConversationMessage {
+  conversationId: string;
+  role: MessageRole;
+  content: string;
+  createdAt: Date;
+}
+
 export interface TraceEvent {
   type: TraceEventType;
   content: string;
@@ -58,6 +66,10 @@ export interface TraceEvent {
 export interface ExecutionMetrics {
   llmCalls: number;
   latencyMs: number;
+}
+
+export interface ChatMetrics extends ExecutionMetrics {
+  historyMessages: number;
 }
 
 export interface StrategyResult {

@@ -10,16 +10,22 @@ import {
   resolveStrategy,
   type StrategyRegistry,
 } from "../agents/index.js";
-import { ChatTimeoutError, UnknownStrategyError } from "../domain/errors.js";
-import type { StrategyResult } from "../domain/types.js";
+import {
+  ChatTimeoutError,
+  ConversationNotFoundError,
+  UnknownStrategyError,
+} from "../domain/errors.js";
 import type { ReflectionOpts } from "../strategies/reflect.js";
+import type { ConversationStore } from "../store/conversation-store.js";
 
 import { chatRequestSchema } from "./chat-schema.js";
+import { runChat } from "./run-chat.js";
 
 export const DEFAULT_TIMEOUT_MS = 180_000;
 
 export interface ChatAppDeps {
   registry: StrategyRegistry;
+  conversations: ConversationStore;
   timeoutMs?: number;
   reflectionOpts?: ReflectionOpts;
 }
@@ -30,27 +36,6 @@ function isInvalidJsonError(error: unknown): boolean {
     "status" in error &&
     (error as { status?: number }).status === 400
   );
-}
-
-async function runWithTimeout(
-  run: () => Promise<StrategyResult>,
-  timeoutMs: number,
-): Promise<StrategyResult> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      run(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new ChatTimeoutError(timeoutMs));
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  }
 }
 
 export function createApp(deps: ChatAppDeps): Express {
@@ -76,11 +61,15 @@ export function createApp(deps: ChatAppDeps): Express {
         parsed.data.reflect,
         deps.reflectionOpts,
       );
-      const result = await runWithTimeout(
-        () => strategy.run(parsed.data.message),
+      const result = await runChat({
+        message: parsed.data.message,
+        conversationId: parsed.data.conversationId,
+        strategy,
+        conversations: deps.conversations,
         timeoutMs,
-      );
+      });
       res.status(200).json({
+        conversationId: result.conversationId,
         answer: result.answer,
         trace: result.trace,
         metrics: result.metrics,
@@ -115,6 +104,13 @@ export function createApp(deps: ChatAppDeps): Express {
       res.status(422).json({
         error: "unknown_strategy",
         strategy: error.strategy,
+      });
+      return;
+    }
+    if (error instanceof ConversationNotFoundError) {
+      res.status(404).json({
+        error: "conversation_not_found",
+        conversationId: error.conversationId,
       });
       return;
     }

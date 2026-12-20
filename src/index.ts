@@ -6,6 +6,7 @@ import { ConfigError } from "./domain/errors.js";
 import { createApp, startServer } from "./http/server.js";
 import { createModel } from "./llm/factory.js";
 import { seedStore } from "./store/seed.js";
+import { SqliteConversationStore } from "./store/sqlite-conversation-store.js";
 import { SqliteOpsStore } from "./store/sqlite-ops-store.js";
 import type { OpsStore } from "./store/store.js";
 import { PlanExecuteStrategy } from "./strategies/plan-execute.js";
@@ -29,8 +30,12 @@ export function assertLlmConfig(): void {
   }
 }
 
+function opspilotDbPath(): string {
+  return process.env.OPSPILOT_DB ?? "./data/opspilot.db";
+}
+
 async function createStore(): Promise<OpsStore> {
-  const store = new SqliteOpsStore(process.env.OPSPILOT_DB ?? "./data/opspilot.db");
+  const store = new SqliteOpsStore(opspilotDbPath());
   await seedStore(store);
   return store;
 }
@@ -39,6 +44,7 @@ export async function main(): Promise<void> {
   assertLlmConfig();
 
   const store = await createStore();
+  const conversations = new SqliteConversationStore(opspilotDbPath());
   const tools = createTools(store);
   const registry = createRegistry({
     react: new ReactStrategy({
@@ -55,6 +61,7 @@ export async function main(): Promise<void> {
 
   const app = createApp({
     registry,
+    conversations,
     reflectionOpts: { modelFactory: createModel },
   });
   const port = Number(process.env.PORT ?? 3000);

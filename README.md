@@ -14,7 +14,7 @@ Um plantonista pergunta, em linguagem natural, o que está acontecendo na opera�
 |-------|----------------|-----|
 | Arena | `npm run arena` | Comparar estratégias no mesmo pedido, com trace e métricas |
 | Bench | `npm run bench` | Bateria fixa C1/C2/C3; acerto conferido no **estado do store** |
-| API | `POST /chat` | Cliente HTTP envia `message` e recebe `{ answer, trace, metrics }` |
+| API | `POST /chat` | Cliente HTTP envia `message` (`conversationId` opcional) e recebe `{ conversationId, answer, trace, metrics }` |
 | MCP | `npm run mcp` | Cliente MCP stdio lista alertas, abre e resolve incidentes |
 
 Seed de produção (Mercadinho): 5 serviços (`checkout`, `payments`, `auth`, `catalog`, `inventory`), 6 alertas (3 `firing`, 3 `resolved`) e runbooks de `checkout`, `payments` e `auth`. Persistência: SQLite em `OPSPILOT_DB` (default `./data/opspilot.db`; `data/` ignorado pelo Git). O contrato `OpsStore` também tem `MemoryStore` para testes e para o bench, que carrega `src/store/bench-seed.json` para C1–C3 reproduzíveis.
