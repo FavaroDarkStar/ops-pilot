@@ -1,0 +1,54 @@
+{
+  "services": [
+    { "name": "payment-api", "tier": "critical" },
+    { "name": "auth-service", "tier": "high" },
+    { "name": "order-service", "tier": "critical" },
+    { "name": "inventory-api", "tier": "standard" },
+    { "name": "notification-worker", "tier": "standard" }
+  ],
+  "alerts": [
+    {
+      "id": "alert-001",
+      "service": "payment-api",
+      "description": "High error rate on /checkout",
+      "severity": "critical",
+      "status": "firing"
+    },
+    {
+      "id": "alert-002",
+      "service": "auth-service",
+      "description": "JWT validation failures spike",
+      "severity": "high",
+      "status": "firing"
+    },
+    {
+      "id": "alert-003",
+      "service": "order-service",
+      "description": "DB connection pool exhausted",
+      "severity": "critical",
+      "status": "firing"
+    },
+    {
+      "id": "alert-004",
+      "service": "inventory-api",
+      "description": "Cache hit rate below threshold",
+      "severity": "medium",
+      "status": "resolved"
+    },
+    {
+      "id": "alert-005",
+      "service": "notification-worker",
+      "description": "Email delivery queue stalled",
+      "severity": "high",
+      "status": "resolved"
+    },
+    {
+      "id": "alert-006",
+      "service": "payment-api",
+      "description": "Latency p99 > 2s",
+      "severity": "medium",
+      "status": "resolved"
+    }
+  ],
+  "runbooks": []
+}

@@ -5,10 +5,9 @@ import { createRegistry } from "./agents/index.js";
 import { ConfigError } from "./domain/errors.js";
 import { createApp, startServer } from "./http/server.js";
 import { createModel } from "./llm/factory.js";
-import { RUNTIME_JSON_PATH, SEED_JSON_PATH } from "./store/json-document.js";
-import { JsonFileStore } from "./store/json-store.js";
-import { MemoryStore } from "./store/in-memory-store.js";
-import type { IStore } from "./store/store.js";
+import { seedStore } from "./store/seed.js";
+import { SqliteOpsStore } from "./store/sqlite-ops-store.js";
+import type { OpsStore } from "./store/store.js";
 import { PlanExecuteStrategy } from "./strategies/plan-execute.js";
 import { ReactStrategy } from "./strategies/react.js";
 import { createTools } from "./tools/index.js";
@@ -30,16 +29,10 @@ export function assertLlmConfig(): void {
   }
 }
 
-async function createStore(): Promise<IStore> {
-  try {
-    const store = new JsonFileStore(RUNTIME_JSON_PATH);
-    await store.load();
-    return store;
-  } catch {
-    const store = new MemoryStore();
-    await store.loadFromJsonFile(SEED_JSON_PATH);
-    return store;
-  }
+async function createStore(): Promise<OpsStore> {
+  const store = new SqliteOpsStore(process.env.OPSPILOT_DB ?? "./data/opspilot.db");
+  await seedStore(store);
+  return store;
 }
 
 export async function main(): Promise<void> {

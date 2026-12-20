@@ -6,8 +6,8 @@ import { PlanExecuteStrategy } from "./strategies/plan-execute.js";
 import { ReactStrategy } from "./strategies/react.js";
 import { CliParseError, ConfigError } from "./domain/errors.js";
 import type { ReasoningStrategy } from "./domain/types.js";
-import { SEED_JSON_PATH } from "./store/json-document.js";
 import { MemoryStore } from "./store/in-memory-store.js";
+import { BENCH_SEED_PATH } from "./store/seed.js";
 import { createTools } from "./tools/index.js";
 
 export type ScenarioId = "C1" | "C2" | "C3";
@@ -203,7 +203,7 @@ async function runCell(
   args: BenchArgs,
 ): Promise<BenchRow> {
   const store = new MemoryStore();
-  await store.loadFromJsonFile(SEED_JSON_PATH);
+  await store.loadFromJsonFile(BENCH_SEED_PATH);
   const strategy = createStrategy(strategyName, store, args.maxIterations, args.noReplanner);
   const label = strategyLabel(strategyName, args.noReplanner);
 

@@ -16,7 +16,7 @@ Um plantonista pergunta, em linguagem natural, o que está acontecendo na opera�
 | Bench | `npm run bench` | Bateria fixa C1/C2/C3; acerto conferido no **estado do store** |
 | API | `POST /chat` | Cliente HTTP envia `message` e recebe `{ answer, trace, metrics }` |
 
-Seed de estudo: 5 serviços e 6 alertas (3 `firing`, 3 `resolved`). Persistência local atual: JSON em `data/` (runtime em `data/opspilot.json`, ignorado pelo Git). O contrato `IStore` também tem implementação em memória (testes/bench) e PostgreSQL via Sequelize.
+Seed de produção (Mercadinho): 5 serviços (`checkout`, `payments`, `auth`, `catalog`, `inventory`), 6 alertas (3 `firing`, 3 `resolved`) e runbooks de `checkout`, `payments` e `auth`. Persistência: SQLite em `OPSPILOT_DB` (default `./data/opspilot.db`; `data/` ignorado pelo Git). O contrato `OpsStore` também tem `MemoryStore` para testes e para o bench, que carrega `src/store/bench-seed.json` para C1–C3 reproduzíveis.
 
 ## Conceitos da Unidade 2 aplicados aqui
 
@@ -123,6 +123,7 @@ Cada fatia deixa artefatos em `specs/`:
 | `002-arena-cli-parse` | Pedido posicional na CLI; o comando da aula deixa de cair no input default |
 | `003-reflection-layer` | `withReflection`, crítico, `reflect:*` na arena |
 | `004-chat-api` | `POST /chat`, registry, timeout, testes HTTP sem rede |
+| `005-sqlite-ops-store` | `SqliteOpsStore`, seed Mercadinho, tools `list_incidents` e `consultar_runbook` |
 
 A constitution (`specs/constitution.md` e `.specify/memory/constitution.md`) fixa: agente no centro, MVC, Zod na fronteira, erros de domínio, teste junto da lógica, sem segredo no Git, spec antes de código.
 
@@ -145,9 +146,8 @@ src/
 ├── llm/factory.ts          createModel() — OpenRouter, temperature 0
 ├── strategies/             react, plan-execute, reflect
 ├── agents/index.ts         registry nome → estratégia
-├── tools/                  list_alerts, open_incident, resolve_incident
-├── store/                  IStore: memória, JSON, Postgres, seed
-├── models/                 Sequelize (services, alerts, incidents)
+├── tools/                  list_alerts, open_incident, resolve_incident, list_incidents, consultar_runbook
+├── store/                  OpsStore: SqliteOpsStore, MemoryStore, seed Mercadinho, bench-seed
 ├── domain/                 tipos e erros
 ├── trace/                  montagem do trace a partir das mensagens
 ├── http/                   Express, schema Zod, POST /chat
@@ -156,7 +156,7 @@ src/
 └── index.ts                sobe o servidor HTTP (npm run dev)
 ```
 
-Camadas: controller (HTTP/CLI) → estratégia/domínio → store/models. Entrada externa passa por Zod. Erros previsíveis são classes (`UnknownStrategyError`, `ChatTimeoutError`, `ConfigError`, …) traduzidas na borda.
+Camadas: controller (HTTP/CLI) → estratégia/domínio → store. Entrada externa passa por Zod. Erros previsíveis são classes (`UnknownStrategyError`, `ChatTimeoutError`, `ConfigError`, `IncidentNotFoundError`, `RunbookNotFoundError`, …) traduzidas na borda.
 
 ## Stack
 
@@ -164,7 +164,7 @@ Camadas: controller (HTTP/CLI) → estratégia/domínio → store/models. Entrad
 - LangChain / LangGraph → OpenRouter (`ChatOpenAI`)
 - Zod na fronteira
 - Express 5
-- Sequelize + PostgreSQL (`pg`); JSON/memória para o fluxo local da Unidade 2
+- SQLite via `node:sqlite` (`DatabaseSync`); `OPSPILOT_DB` (default `./data/opspilot.db`); `:memory:` nos testes; `MemoryStore` no bench
 - Testes: `node:test` via `tsx`
 - Sem `dotenv`: variáveis via `--env-file=.env`
 
@@ -215,7 +215,7 @@ Porta padrão: `3000` (ou `PORT`). Timeout da API: 180 segundos.
 
 ## Testes
 
-`npm test` cobre store, trace, parse da arena, decorator de reflexão, checks do bench e integração HTTP com estratégia fake. Esses testes não dependem de OpenRouter.
+`npm test` cobre store SQLite (`:memory:`), tools, trace, parse da arena, decorator de reflexão, checks do bench e integração HTTP com estratégia fake. Esses testes não dependem de OpenRouter.
 
 Arena, bench e `POST /chat` em `npm run dev` usam o modelo real e precisam do `.env`.
 

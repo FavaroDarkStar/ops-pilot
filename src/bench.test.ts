@@ -1,10 +1,22 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { parseArgs, SCENARIOS } from "./bench.js";
 import { CliParseError } from "./domain/errors.js";
-import { SEED_JSON_PATH } from "./store/json-document.js";
 import { MemoryStore } from "./store/in-memory-store.js";
+import { BENCH_SEED_PATH } from "./store/seed.js";
+
+test("bench stays on MemoryStore and bench-seed.json", () => {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "bench.ts"), "utf8");
+  assert.match(source, /new MemoryStore\(\)/);
+  assert.match(source, /BENCH_SEED_PATH/);
+  assert.doesNotMatch(source, /SqliteOpsStore/);
+  assert.match(BENCH_SEED_PATH, /bench-seed\.json$/);
+});
+
 
 test("parseArgs defaults to C1 C2 C3 and replanner on", () => {
   const args = parseArgs([]);
@@ -26,7 +38,7 @@ test("parseArgs rejects unknown --scenario", () => {
 test("C1 check: seed + answer with 2 is a hit; opening an incident is a miss", async () => {
   const c1 = SCENARIOS.find((s) => s.id === "C1")!;
   const store = new MemoryStore();
-  await store.loadFromJsonFile(SEED_JSON_PATH);
+  await store.loadFromJsonFile(BENCH_SEED_PATH);
   assert.equal(await c1.check(store, "Ha 2 alertas criticos disparando."), true);
 
   await store.createIncident({
@@ -58,7 +70,7 @@ test("C2 check: three sev2 incidents in order, first resolved", async () => {
 test("C3 check: one open incident for oldest firing (payment-api) and remaining count", async () => {
   const c3 = SCENARIOS.find((s) => s.id === "C3")!;
   const store = new MemoryStore();
-  await store.loadFromJsonFile(SEED_JSON_PATH);
+  await store.loadFromJsonFile(BENCH_SEED_PATH);
   await store.createIncident({
     title: "oldest",
     service: "payment-api",

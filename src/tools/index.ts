@@ -1,17 +1,23 @@
-import type { IStore } from "../store/store.js";
+import type { OpsStore } from "../store/store.js";
 
+import { createConsultarRunbookTool } from "./consultar-runbook.js";
 import { createListAlertsTool } from "./list-alerts.js";
+import { createListIncidentsTool } from "./list-incidents.js";
 import { createOpenIncidentTool } from "./open-incident.js";
 import { createResolveIncidentTool } from "./resolve-incident.js";
 
+export { createConsultarRunbookTool } from "./consultar-runbook.js";
 export { createListAlertsTool } from "./list-alerts.js";
+export { createListIncidentsTool } from "./list-incidents.js";
 export { createOpenIncidentTool } from "./open-incident.js";
 export { createResolveIncidentTool } from "./resolve-incident.js";
 
-export function createTools(store: IStore) {
+export function createTools(store: OpsStore) {
   return [
     createListAlertsTool(store),
     createOpenIncidentTool(store),
     createResolveIncidentTool(store),
+    createListIncidentsTool(store),
+    createConsultarRunbookTool(store),
   ];
 }

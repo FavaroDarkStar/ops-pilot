@@ -5,6 +5,13 @@ export class IncidentNotFoundError extends Error {
   }
 }
 
+export class RunbookNotFoundError extends Error {
+  constructor(service: string) {
+    super(`Runbook not found: ${service}`);
+    this.name = "RunbookNotFoundError";
+  }
+}
+
 export class ConfigError extends Error {
   constructor(message: string) {
     super(message);

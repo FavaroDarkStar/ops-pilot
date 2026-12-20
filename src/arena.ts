@@ -9,10 +9,9 @@ import { ReactStrategy } from "./strategies/react.js";
 import { withReflection } from "./strategies/reflect.js";
 import { CliParseError, ConfigError } from "./domain/errors.js";
 import type { ReasoningStrategy, TraceEvent } from "./domain/types.js";
-import { RUNTIME_JSON_PATH, SEED_JSON_PATH } from "./store/json-document.js";
-import { JsonFileStore } from "./store/json-store.js";
-import { MemoryStore } from "./store/in-memory-store.js";
-import type { IStore } from "./store/store.js";
+import { seedStore } from "./store/seed.js";
+import { SqliteOpsStore } from "./store/sqlite-ops-store.js";
+import type { OpsStore } from "./store/store.js";
 import { createTools } from "./tools/index.js";
 
 export type StrategyName =
@@ -129,16 +128,10 @@ function printResult(name: string, result: Awaited<ReturnType<ReasoningStrategy[
   console.log();
 }
 
-async function createStore(): Promise<IStore> {
-  try {
-    const store = new JsonFileStore(RUNTIME_JSON_PATH);
-    await store.load();
-    return store;
-  } catch {
-    const store = new MemoryStore();
-    await store.loadFromJsonFile(SEED_JSON_PATH);
-    return store;
-  }
+async function createStore(): Promise<OpsStore> {
+  const store = new SqliteOpsStore(process.env.OPSPILOT_DB ?? "./data/opspilot.db");
+  await seedStore(store);
+  return store;
 }
 
 function createBaseStrategy(

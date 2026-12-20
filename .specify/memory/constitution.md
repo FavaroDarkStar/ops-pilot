@@ -1,21 +1,24 @@
 <!--
 Sync Impact Report
-- Version change: 0.0.0 → 1.0.0 (MAJOR: constitution inicial deste repo; stack alinhada a package.json e .cursor/rules/opspilot.mdc)
-- Modified principles: todos (template Spec Kit substituído pelo texto do OpsPilot)
-- Added sections: Versioning metadata (Version / Ratified / Last Amended); contexto Cursor (.cursor/rules, .cursor/permissions.json)
-- Removed sections: placeholders [PROJECT_NAME] / [PRINCIPLE_*]; referências a SQLite, MySQL sem Sequelize, .github, dotenv
+- Version change: 1.0.0 → 2.0.0 (MAJOR: stack obrigatória redefinida — PostgreSQL/Sequelize → SQLite via node:sqlite)
+- Modified principles:
+  - 1. Agente no centro — "Express, Sequelize e PostgreSQL" → "Express e SQLite"
+  - 2. Camadas explícitas (MVC) — "Model (Sequelize/PostgreSQL)" → "Store (SQLite via node:sqlite)"
+- Added sections: persistência de arquivo via OPSPILOT_DB; `:memory:` obrigatório em testes; sem ORM externo
+- Removed sections: PostgreSQL via Sequelize (`sequelize` + `pg`) como stack obrigatória
 - Templates requiring updates:
-  - specs/constitution.md — ✅ cópia de trabalho versionada em specs/
-  - .cursor/rules/opspilot.mdc — ✅ já descreve stack e fluxo
-- Follow-up TODOs: nenhuma spec de feature ainda
+  - specs/constitution.md — ✅ mesma constitution (cópia de trabalho versionada)
+  - .cursor/rules/opspilot.mdc — ✅ stack e pastas alinhadas a SQLite
+  - .specify/templates/plan-template.md — Constitution Check genérico; sem banco antigo
+- Follow-up TODOs: specs históricas (001–004) ainda citam PostgreSQL/JSON como persistência — fora do escopo desta emenda; corrigir na feature de persistência SQLite
 -->
 
 # Constitution - OpsPilot
 
 Princípios não-negociáveis que toda spec, plano, tarefa e código seguem.
 
-1. **Agente no centro.** O produto é um grafo LangGraph servido sobre OpenRouter. Toda nova capacidade operacional vira nó ou ferramenta do grafo; Express, Sequelize e PostgreSQL são infraestrutura de suporte.
-2. **Camadas explícitas (MVC).** Dependências fluem em uma única direção: `Controller (HTTP/CLI) → Service (domínio + grafo) → Model (Sequelize/PostgreSQL)`. Nada salta camadas. O domínio não faz I/O diretamente.
+1. **Agente no centro.** O produto é um grafo LangGraph servido sobre OpenRouter. Toda nova capacidade operacional vira nó ou ferramenta do grafo; Express e SQLite são infraestrutura de suporte.
+2. **Camadas explícitas (MVC).** Dependências fluem em uma única direção: `Controller (HTTP/CLI) → Service (domínio + grafo) → Store (SQLite via node:sqlite)`. Nada salta camadas. O domínio não faz I/O diretamente.
 3. **Validação na fronteira.** Toda entrada externa (HTTP, CLI, saída do LLM) é validada com `zod` antes de entrar no grafo ou no domínio.
 4. **Erros são de domínio.** Falhas previsíveis viram classes de erro, traduzidas em status HTTP ou saída CLI na borda (controller/middleware).
 5. **Teste é parte da tarefa.** Nenhuma lógica nova entra sem teste em `node:test`. `npm run typecheck` e `npm test` sempre verdes antes de commit.
@@ -26,7 +29,7 @@ Princípios não-negociáveis que toda spec, plano, tarefa e código seguem.
 
 ## Stack obrigatória
 
-Node.js 22.23.2, TypeScript ESM (`"type": "module"`, `strict: true`), `zod`, `node:test` via `tsx`, LangChain + LangGraph → OpenRouter (`@langchain/core`, `@langchain/langgraph`, `@langchain/openai`), Express, PostgreSQL via Sequelize (`sequelize` + `pg`). Sem `dotenv`.
+Node.js 22.23.2, TypeScript ESM (`"type": "module"`, `strict: true`), `zod`, `node:test` via `tsx`, LangChain + LangGraph → OpenRouter (`@langchain/core`, `@langchain/langgraph`, `@langchain/openai`), Express, SQLite via `node:sqlite` (`DatabaseSync`). Persistência de arquivo configurável por `OPSPILOT_DB` (default `./data/opspilot.db`); `:memory:` obrigatório em testes. Sem ORM externo (sem Sequelize/PostgreSQL). Sem `dotenv`.
 
 Comandos: `npm run dev`, `npm run arena`, `npm run bench`, `npm test`, `npm run typecheck`.
 
@@ -36,4 +39,4 @@ Esta constitution prevalece sobre práticas ad hoc. Emendas exigem atualização
 
 Instruções persistentes do agente: `.cursor/rules/` (não `.github/copilot-instructions.md`). Allow/deny de terminal: `.cursor/permissions.json`. Skills Spec Kit: `.cursor/skills/speckit-*`.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-19 | **Last Amended**: 2026-12-19
+**Version**: 2.0.0 | **Ratified**: 2026-12-19 | **Last Amended**: 2026-12-20

@@ -1,6 +1,7 @@
 export type AlertStatus = "firing" | "resolved";
 export type Severity = "critical" | "high" | "medium" | "low";
 export type IncidentStatus = "open" | "resolved";
+export type ServiceTier = "critical" | "high" | "standard";
 export type TraceEventType =
   | "thought"
   | "action"
@@ -11,6 +12,7 @@ export type TraceEventType =
 
 export interface Service {
   name: string;
+  tier: ServiceTier;
 }
 
 export interface Alert {
@@ -29,6 +31,18 @@ export interface Incident {
   status: IncidentStatus;
   createdAt: Date;
   resolvedAt: Date | null;
+  summary: string | null;
+}
+
+export interface Runbook {
+  service: string;
+  content: string;
+}
+
+export interface SeedPayload {
+  services: Service[];
+  alerts: Alert[];
+  runbooks: Runbook[];
 }
 
 export interface TraceEvent {

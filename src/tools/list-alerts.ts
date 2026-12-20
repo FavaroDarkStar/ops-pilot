@@ -1,9 +1,9 @@
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 
-import type { IStore } from "../store/store.js";
+import type { OpsStore } from "../store/store.js";
 
-export function createListAlertsTool(store: IStore) {
+export function createListAlertsTool(store: OpsStore) {
   return tool(
     async ({ status }) => {
       const alerts = await store.getAlerts(status);
@@ -19,13 +19,11 @@ export function createListAlertsTool(store: IStore) {
     {
       name: "list_alerts",
       description:
-        "Lista os alertas de monitoramento. Use quando o plantonista perguntar o que está disparando, o estado dos serviços ou 'como está o plantão'. status: firing | resolved",
+        "Lista os alertas de monitoramento filtrados por status. Use quando o plantonista perguntar o que está disparando, o estado dos serviços ou o inventário de alertas. Não use para incidentes formais (use list_incidents) nem para procedimentos operacionais (use consultar_runbook).",
       schema: z.object({
         status: z
           .enum(["firing", "resolved"])
-          .describe(
-            'Filter alerts by status. Use "firing" for active alerts, "resolved" for cleared alerts.',
-          ),
+          .describe('Filtro: "firing" (ativos) ou "resolved" (encerrados).'),
       }),
     },
   );

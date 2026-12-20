@@ -1,45 +1,58 @@
 import { randomBytes } from "node:crypto";
 
-import { IncidentNotFoundError } from "../domain/errors.js";
-import type { Alert, AlertStatus, Incident, Service, Severity } from "../domain/types.js";
+import { IncidentNotFoundError, RunbookNotFoundError } from "../domain/errors.js";
+import type {
+  Alert,
+  AlertStatus,
+  Incident,
+  IncidentStatus,
+  Runbook,
+  Service,
+  Severity,
+} from "../domain/types.js";
 
-import {
-  type OpsPilotDocument,
-  incidentFromJson,
-  readDocument,
-} from "./json-document.js";
-import type { IStore } from "./store.js";
+import { readSeedPayload } from "./seed.js";
+import type { OpsStore } from "./store.js";
 
-export class MemoryStore implements IStore {
+export class MemoryStore implements OpsStore {
   private readonly services = new Map<string, Service>();
   private readonly alerts = new Map<string, Alert>();
   private readonly incidents = new Map<string, Incident>();
+  private readonly runbooks = new Map<string, Runbook>();
 
-  async loadFromDocument(doc: OpsPilotDocument): Promise<void> {
+  async loadFromJsonFile(path: string): Promise<void> {
+    const payload = await readSeedPayload(path);
     this.services.clear();
     this.alerts.clear();
     this.incidents.clear();
-    for (const service of doc.services) {
+    this.runbooks.clear();
+    for (const service of payload.services) {
       this.services.set(service.name, { ...service });
     }
-    for (const alert of doc.alerts) {
+    for (const alert of payload.alerts) {
       this.alerts.set(alert.id, { ...alert });
     }
-    for (const incident of doc.incidents) {
-      this.incidents.set(incident.id, incidentFromJson(incident));
+    for (const runbook of payload.runbooks) {
+      this.runbooks.set(runbook.service, { ...runbook });
     }
-  }
-
-  async loadFromJsonFile(path: string): Promise<void> {
-    await this.loadFromDocument(await readDocument(path));
   }
 
   async upsertService(service: Service): Promise<void> {
-    this.services.set(service.name, { ...service });
+    if (!this.services.has(service.name)) {
+      this.services.set(service.name, { ...service });
+    }
   }
 
   async upsertAlert(alert: Alert): Promise<void> {
-    this.alerts.set(alert.id, { ...alert });
+    if (!this.alerts.has(alert.id)) {
+      this.alerts.set(alert.id, { ...alert });
+    }
+  }
+
+  async upsertRunbook(runbook: Runbook): Promise<void> {
+    if (!this.runbooks.has(runbook.service)) {
+      this.runbooks.set(runbook.service, { ...runbook });
+    }
   }
 
   async getAlerts(status?: AlertStatus): Promise<Alert[]> {
@@ -48,8 +61,10 @@ export class MemoryStore implements IStore {
     return filtered.map((alert) => ({ ...alert }));
   }
 
-  async getIncidents(): Promise<Incident[]> {
-    return [...this.incidents.values()]
+  async getIncidents(status?: IncidentStatus): Promise<Incident[]> {
+    const all = [...this.incidents.values()];
+    const filtered = status ? all.filter((incident) => incident.status === status) : all;
+    return filtered
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
       .map((incident) => ({ ...incident }));
   }
@@ -67,18 +82,28 @@ export class MemoryStore implements IStore {
       status: "open",
       createdAt: new Date(),
       resolvedAt: null,
+      summary: null,
     };
     this.incidents.set(incident.id, incident);
     return { ...incident };
   }
 
-  async resolveIncident(id: string): Promise<Incident> {
+  async resolveIncident(id: string, summary?: string | null): Promise<Incident> {
     const incident = this.incidents.get(id);
     if (!incident) {
       throw new IncidentNotFoundError(id);
     }
     incident.status = "resolved";
     incident.resolvedAt = new Date();
+    incident.summary = summary ?? null;
     return { ...incident };
+  }
+
+  async getRunbook(service: string): Promise<Runbook> {
+    const runbook = this.runbooks.get(service);
+    if (!runbook) {
+      throw new RunbookNotFoundError(service);
+    }
+    return { ...runbook };
   }
 }
