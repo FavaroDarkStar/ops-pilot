@@ -35,11 +35,12 @@ Alinhado à aula: uma responsabilidade por pasta.
 - `llm/factory.ts` — `createModel()` (OpenRouter)
 - `strategies/` — `react`, `plan-execute`, `reflect`
 - `agents/index.ts` — registry nome → estratégia; `reflect` aplica `withReflection`
-- `http/` — `POST /chat` (Express + zod); `runChat` persiste conversa, injeta as 12 últimas mensagens e, com `userId`, o recall semântico; após resposta ok agenda o refletor de aprendizado
+- `context/` — `tokens.ts` (`estimateTokens` chars/4 e usage real de prompt); `prune.ts` (janela recente de 8); `summarizer.ts` (resumo ~150 tokens)
+- `http/` — `POST /chat` (Express + zod); `runChat` persiste conversa, injeta as 8 mensagens recentes, o overflow ainda não resumido e o resumo de `conversation_summaries`; com `userId`, o recall semântico; `metrics` inclui `promptTokens` real e `contextBreakdown` estimado; o `trace` ganha `summarize` quando o lote é persistido; após resposta ok agenda o refletor de aprendizado
 - `mcp/` — servidor MCP stdio `opspilot` (`list_alerts`, `open_incident`, `resolve_incident`)
 - `tools/` — `list-alerts`, `open-incident`, `resolve-incident`, `list-incidents`, `consultar-runbook`, `check-provider-status` + `index.ts` (`createTools`); `remember` / `forget` / `forget_preference` só no bootstrap HTTP
 - `memory/` — `embeddings.ts` (MiniLM lazy singleton), `memory-store.ts` (`MemoryStore` / `SqliteMemoryStore`), `learning-reflector.ts` (destila fato durável após o turno)
-- `store/` — `OpsStore` / `SqliteOpsStore`, `ConversationStore` / `SqliteConversationStore`, memória (testes/bench), seed
+- `store/` — `OpsStore` / `SqliteOpsStore`, `ConversationStore` / `SqliteConversationStore`, `ConversationSummaryStore` / `SqliteConversationSummaryStore` (`conversation_summaries`), memória (testes/bench), seed
 - persistência SQLite no store (sem pasta `models/` Sequelize)
 - `domain/`, `trace/` — tipos/erros e formatação de trace
 - `arena.ts`, `bench.ts` — CLI; `index.ts` — sobe o servidor HTTP (`npm run dev`); `mcp/server.ts` — sobe o MCP (`npm run mcp`)
@@ -63,5 +64,5 @@ speckit.specify → speckit.plan → speckit.tasks → speckit.implement
 ```
 
 <!-- SPECKIT START -->
-Plano vigente: `specs/010-learning-reflector/plan.md`.
+Plano vigente: `specs/012-history-summarization/plan.md`.
 <!-- SPECKIT END -->

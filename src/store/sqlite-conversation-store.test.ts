@@ -72,6 +72,27 @@ test("CHECK rejects role outside user|assistant", async () => {
   }
 });
 
+test("listMessages returns chronological history and empty list", async () => {
+  const store = new SqliteConversationStore(":memory:");
+  try {
+    const conversationId = await store.create();
+    assert.deepEqual(await store.listMessages(conversationId), []);
+    await store.append(conversationId, "user", "um");
+    await store.append(conversationId, "assistant", "dois");
+    const listed = await store.listMessages(conversationId);
+    assert.deepEqual(
+      listed.map((message) => message.content),
+      ["um", "dois"],
+    );
+    await assert.rejects(
+      () => store.listMessages("conv-missing"),
+      ConversationNotFoundError,
+    );
+  } finally {
+    store.close();
+  }
+});
+
 test("history survives close and reopen of the same file", async () => {
   const directory = mkdtempSync(join(tmpdir(), "opspilot-conv-"));
   const path = join(directory, "conversations.db");

@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createRegistry } from "./agents/index.js";
+import { createLlmSummarizer } from "./context/summarizer.js";
 import { ConfigError } from "./domain/errors.js";
 import { createApp, startServer } from "./http/server.js";
 import { createModel } from "./llm/factory.js";
@@ -10,6 +11,7 @@ import { SqliteMemoryStore } from "./memory/memory-store.js";
 import { seedStore } from "./store/seed.js";
 import { SqliteConversationStore } from "./store/sqlite-conversation-store.js";
 import { SqliteOpsStore } from "./store/sqlite-ops-store.js";
+import { SqliteConversationSummaryStore } from "./store/sqlite-summary-store.js";
 import type { OpsStore } from "./store/store.js";
 import { PlanExecuteStrategy } from "./strategies/plan-execute.js";
 import { ReactStrategy } from "./strategies/react.js";
@@ -50,6 +52,7 @@ export async function main(): Promise<void> {
 
   const store = await createStore();
   const conversations = new SqliteConversationStore(opspilotDbPath());
+  const summaries = new SqliteConversationSummaryStore(opspilotDbPath());
   const memories = new SqliteMemoryStore(opspilotDbPath());
   const tools = [
     ...createTools(store),
@@ -73,6 +76,8 @@ export async function main(): Promise<void> {
   const app = createApp({
     registry,
     conversations,
+    summaries,
+    summarize: createLlmSummarizer(createModel),
     memories,
     reflectionOpts: { modelFactory: createModel },
     distill: createLlmDistiller(createModel),

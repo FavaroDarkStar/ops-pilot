@@ -104,6 +104,8 @@ O gabarito olha o **estado do store**, não só o texto. `miss` = rodou e errou 
 - `conversationId` e `userId` opcionais
 - com `userId`, depois da resposta o refletor destila fato durável da última mensagem e grava em segundo plano (pedido pontual e segredo não entram)
 - `200` `{ conversationId, answer, trace, metrics }` — a resposta não espera o aprendizado
+- `metrics` inclui `promptTokens` (usage real somado do turno) e `contextBreakdown` estimado por pedido, histórico e memórias
+- o prompt leva as 8 mensagens recentes por extenso; o que sai dessa janela vira resumo em lote de 8, persistido em `conversation_summaries` e reaparece no contexto com o evento `summarize`
 - `400` body inválido (issues do Zod)
 - `422` estratégia fora do registry
 - `504` se a execução passar de 180s
@@ -132,6 +134,8 @@ Cada fatia deixa artefatos em `specs/`:
 | `008-persistent-conversation` | `conversationId` e janela das 12 últimas mensagens |
 | `009-semantic-memory` | `MemoryStore` por `userId`, recall no `/chat`, tools `remember` / `forget` |
 | `010-learning-reflector` | Refletor após a resposta; tool `forget_preference` |
+| `011-context-token-metrics` | `promptTokens` real e `contextBreakdown` estimado no `/chat` |
+| `012-history-summarization` | Janela recente de 8, resumo em lote e evento `summarize` |
 
 A constitution (`specs/constitution.md` e `.specify/memory/constitution.md`) fixa: agente no centro, MVC, Zod na fronteira, erros de domínio, teste junto da lógica, sem segredo no Git, spec antes de código.
 
@@ -152,6 +156,9 @@ Arena / Bench  ──┼→ registry / estratégia → tools → store
 ```text
 src/
 ├── llm/factory.ts          createModel() — OpenRouter, temperature 0
+├── context/tokens.ts       estimateTokens (chars/4) + usage real de prompt
+├── context/prune.ts        janela recente de 8 + lote de resumo
+├── context/summarizer.ts   resumo ~150 tokens mesclado ao anterior
 ├── strategies/             react, plan-execute, reflect
 ├── agents/index.ts         registry nome → estratégia
 ├── tools/                  list_alerts, open_incident, resolve_incident, list_incidents, consultar_runbook, check_provider_status, remember, forget, forget_preference

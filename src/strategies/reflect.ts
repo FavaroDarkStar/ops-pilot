@@ -1,6 +1,7 @@
 import type { ChatOpenAI } from "@langchain/openai";
 import { z } from "zod";
 
+import { promptTokensFromUsage } from "../context/tokens.js";
 import type {
   ReasoningStrategy,
   StrategyResult,
@@ -24,7 +25,9 @@ export const verdictSchema = z.object({
 
 export const critiqueSchema = verdictSchema;
 
-export type CritiqueResult = z.infer<typeof verdictSchema>;
+export type CritiqueResult = z.infer<typeof verdictSchema> & {
+  promptTokens?: number;
+};
 
 export type CriticFn = (answer: string, trace: TraceEvent[]) => Promise<CritiqueResult>;
 
@@ -50,27 +53,54 @@ export function enrichInputWithFeedback(
   return `[Critique - Round ${round}]:\n${feedbackBody}\n\nOriginal request:\n${originalInput}`;
 }
 
+function structuredCritiqueParts(raw: unknown): {
+  parsed: unknown;
+  promptTokens: number;
+} {
+  if (
+    typeof raw === "object" &&
+    raw !== null &&
+    "parsed" in raw &&
+    "raw" in raw
+  ) {
+    return {
+      parsed: (raw as { parsed: unknown }).parsed,
+      promptTokens: promptTokensFromUsage(raw),
+    };
+  }
+  return { parsed: raw, promptTokens: promptTokensFromUsage(raw) };
+}
+
 async function critique(
   input: string,
   result: StrategyResult,
   modelFactory: () => ChatOpenAI,
 ): Promise<CritiqueResult> {
-  return modelFactory()
-    .withStructuredOutput(verdictSchema)
-    .invoke([
-      ["system", CRITIQUE_PROMPT],
-      [
-        "user",
-        `Pedido: ${input}\nObservacoes: ${observationsOf(result.trace)}\nResposta: ${result.answer}`,
-      ],
-    ]);
+  const output = structuredCritiqueParts(
+    await modelFactory()
+      .withStructuredOutput(verdictSchema, { includeRaw: true })
+      .invoke([
+        ["system", CRITIQUE_PROMPT],
+        [
+          "user",
+          `Pedido: ${input}\nObservacoes: ${observationsOf(result.trace)}\nResposta: ${result.answer}`,
+        ],
+      ]),
+  );
+  return {
+    ...verdictSchema.parse(output.parsed),
+    promptTokens: output.promptTokens,
+  };
 }
 
 export function createLLMCritic(modelFactory: () => ChatOpenAI, originalInput: string): CriticFn {
   return async (answer, trace) => {
     try {
       const raw = await critique(originalInput, { answer, trace, metrics: { llmCalls: 0, latencyMs: 0 } }, modelFactory);
-      return verdictSchema.parse(raw);
+      return {
+        ...verdictSchema.parse(raw),
+        promptTokens: raw.promptTokens ?? 0,
+      };
     } catch {
       return { approved: true, feedback: "" };
     }
@@ -91,6 +121,10 @@ function critiqueEventContent(feedback: string): string {
   return feedback.trim() === "" ? "[Crítico aprovou sem feedback]" : feedback;
 }
 
+function promptTokensOf(metrics: StrategyResult["metrics"]): number {
+  return metrics.promptTokens ?? 0;
+}
+
 export function withReflection(
   strategy: ReasoningStrategy,
   opts: ReflectionOpts = {},
@@ -102,10 +136,12 @@ export function withReflection(
     async run(input: string): Promise<StrategyResult> {
       const startedAt = Date.now();
       let llmCalls = 0;
+      let promptTokens = 0;
       const accumulatedTrace: TraceEvent[] = [];
 
       let currentResult = await strategy.run(input);
       llmCalls += currentResult.metrics.llmCalls;
+      promptTokens += promptTokensOf(currentResult.metrics);
       accumulatedTrace.push(...currentResult.trace);
 
       const criticFn = maxReflections === 0 ? undefined : resolveCritic(opts, input);
@@ -113,13 +149,14 @@ export function withReflection(
         return {
           answer: currentResult.answer,
           trace: accumulatedTrace,
-          metrics: { llmCalls, latencyMs: Date.now() - startedAt },
+          metrics: { llmCalls, latencyMs: Date.now() - startedAt, promptTokens },
         };
       }
 
       for (let round = 1; round <= maxReflections; round += 1) {
         const critiqueResult = await criticFn(currentResult.answer, currentResult.trace);
         llmCalls += 1;
+        promptTokens += critiqueResult.promptTokens ?? 0;
         accumulatedTrace.push({
           type: "critique",
           content: critiqueEventContent(critiqueResult.feedback),
@@ -136,13 +173,14 @@ export function withReflection(
           enrichInputWithFeedback(input, round, critiqueResult.feedback),
         );
         llmCalls += currentResult.metrics.llmCalls;
+        promptTokens += promptTokensOf(currentResult.metrics);
         accumulatedTrace.push(...currentResult.trace);
       }
 
       return {
         answer: currentResult.answer,
         trace: accumulatedTrace,
-        metrics: { llmCalls, latencyMs: Date.now() - startedAt },
+        metrics: { llmCalls, latencyMs: Date.now() - startedAt, promptTokens },
       };
     },
   };

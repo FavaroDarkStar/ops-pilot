@@ -29,4 +29,13 @@ test("MemoryConversationStore create append lastMessages and not-found", async (
     () => store.lastMessages("missing", 12),
     ConversationNotFoundError,
   );
+
+  assert.deepEqual(
+    (await store.listMessages(conversationId)).map((message) => message.content),
+    ["oi", "ola"],
+  );
+  await assert.rejects(
+    () => store.listMessages("missing"),
+    ConversationNotFoundError,
+  );
 });

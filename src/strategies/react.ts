@@ -3,6 +3,7 @@ import { GraphRecursionError } from "@langchain/langgraph";
 import { createReactAgent } from "@langchain/langgraph/prebuilt";
 import type { ChatOpenAI } from "@langchain/openai";
 
+import { sumPromptTokens } from "../context/tokens.js";
 import type { ReasoningStrategy, StrategyResult } from "../domain/types.js";
 import {
   buildTraceFromMessages,
@@ -49,6 +50,7 @@ export class ReactStrategy implements ReasoningStrategy {
         metrics: {
           llmCalls: countAiMessages(messages),
           latencyMs: Date.now() - started,
+          promptTokens: sumPromptTokens(messages),
         },
       };
     } catch (error) {
@@ -60,6 +62,7 @@ export class ReactStrategy implements ReasoningStrategy {
           metrics: {
             llmCalls: 0,
             latencyMs: Date.now() - started,
+            promptTokens: 0,
           },
         };
       }

@@ -1,7 +1,15 @@
+import {
+  PRUNE_BATCH,
+  RECENT_WINDOW,
+  selectHistoryWindow,
+} from "../context/prune.js";
+import { parseSummaryOutput, type SummarizeFn } from "../context/summarizer.js";
+import { estimateTokens } from "../context/tokens.js";
 import { ChatTimeoutError } from "../domain/errors.js";
 import type {
   ChatMetrics,
   ConversationMessage,
+  ConversationSummary,
   ReasoningStrategy,
   StrategyResult,
   TraceEvent,
@@ -14,10 +22,11 @@ import {
 import type { MemoryStore } from "../memory/memory-store.js";
 import { runWithMemoryTurn } from "../memory/turn-context.js";
 import type { ConversationStore } from "../store/conversation-store.js";
+import type { ConversationSummaryStore } from "../store/summary-store.js";
 
-import { composeStrategyInput } from "./compose-input.js";
+import { composeContextSources } from "./compose-input.js";
 
-export const HISTORY_WINDOW = 12;
+export const HISTORY_WINDOW = RECENT_WINDOW;
 
 export interface ChatTurnInput {
   message: string;
@@ -25,6 +34,8 @@ export interface ChatTurnInput {
   userId?: string;
   strategy: ReasoningStrategy;
   conversations: ConversationStore;
+  summaries: ConversationSummaryStore;
+  summarize: SummarizeFn;
   memories: MemoryStore;
   timeoutMs: number;
   distill?: DistillFn;
@@ -58,19 +69,73 @@ async function runWithTimeout(
   }
 }
 
+async function summarizeBatch(input: {
+  conversationId: string;
+  previousSummary: string | null;
+  batch: ConversationMessage[];
+  coveredCount: number;
+  summarize: SummarizeFn;
+}): Promise<ConversationSummary | null> {
+  try {
+    const raw = await input.summarize({
+      previousSummary: input.previousSummary,
+      batch: input.batch,
+    });
+    const summary = parseSummaryOutput(raw);
+    if (summary === null) {
+      return null;
+    }
+    return {
+      conversationId: input.conversationId,
+      summary,
+      coveredCount: input.coveredCount + PRUNE_BATCH,
+      updatedAt: new Date(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function runChat(input: ChatTurnInput): Promise<ChatTurnResult> {
   const conversationId =
     input.conversationId ?? (await input.conversations.create());
 
-  const history: ConversationMessage[] = await input.conversations.lastMessages(
-    conversationId,
-    HISTORY_WINDOW,
-  );
+  const messages = await input.conversations.listMessages(conversationId);
+  const stored = await input.summaries.get(conversationId);
+  const coveredCount = stored?.coveredCount ?? 0;
+  const window = selectHistoryWindow(messages, coveredCount);
+
+  let summaryText = stored?.summary ?? null;
+  let pendingSummary: ConversationSummary | null = null;
+  let verbatim = window.verbatim;
+
+  if (window.batch !== null) {
+    pendingSummary = await summarizeBatch({
+      conversationId,
+      previousSummary: summaryText,
+      batch: window.batch,
+      coveredCount,
+      summarize: input.summarize,
+    });
+    if (pendingSummary !== null) {
+      summaryText = pendingSummary.summary;
+      verbatim = [...window.overflow, ...window.recent];
+    } else {
+      verbatim = [...window.overflow, ...window.batch, ...window.recent];
+    }
+  }
+
   const hits =
     input.userId === undefined
       ? []
       : await input.memories.recall(input.userId, input.message);
-  const strategyInput = composeStrategyInput(history, input.message, hits);
+  const sources = composeContextSources(
+    verbatim,
+    input.message,
+    hits,
+    summaryText,
+  );
+  const strategyInput = sources.input;
   const result = await runWithTimeout(
     () =>
       runWithMemoryTurn(input.userId, () => input.strategy.run(strategyInput)),
@@ -79,6 +144,10 @@ export async function runChat(input: ChatTurnInput): Promise<ChatTurnResult> {
 
   await input.conversations.append(conversationId, "user", input.message);
   await input.conversations.append(conversationId, "assistant", result.answer);
+
+  if (pendingSummary !== null) {
+    await input.summaries.upsert(pendingSummary);
+  }
 
   if (input.userId !== undefined && input.distill !== undefined) {
     scheduleLearning(
@@ -91,13 +160,27 @@ export async function runChat(input: ChatTurnInput): Promise<ChatTurnResult> {
     );
   }
 
+  const trace =
+    pendingSummary === null
+      ? result.trace
+      : [
+          { type: "summarize" as const, content: pendingSummary.summary },
+          ...result.trace,
+        ];
+
   return {
     conversationId,
     answer: result.answer,
-    trace: result.trace,
+    trace,
     metrics: {
       ...result.metrics,
-      historyMessages: history.length,
+      historyMessages: verbatim.length,
+      promptTokens: result.metrics.promptTokens ?? 0,
+      contextBreakdown: {
+        currentMessage: estimateTokens(sources.currentMessage),
+        history: estimateTokens(sources.history),
+        memories: estimateTokens(sources.memories),
+      },
     },
   };
 }

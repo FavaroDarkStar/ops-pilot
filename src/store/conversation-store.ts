@@ -11,4 +11,5 @@ export interface ConversationStore {
     conversationId: string,
     limit: number,
   ): Promise<ConversationMessage[]>;
+  listMessages(conversationId: string): Promise<ConversationMessage[]>;
 }

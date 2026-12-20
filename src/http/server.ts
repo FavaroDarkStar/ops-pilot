@@ -15,10 +15,12 @@ import {
   ConversationNotFoundError,
   UnknownStrategyError,
 } from "../domain/errors.js";
-import type { ReflectionOpts } from "../strategies/reflect.js";
+import type { SummarizeFn } from "../context/summarizer.js";
 import type { DistillFn } from "../memory/learning-reflector.js";
 import type { MemoryStore } from "../memory/memory-store.js";
 import type { ConversationStore } from "../store/conversation-store.js";
+import type { ConversationSummaryStore } from "../store/summary-store.js";
+import type { ReflectionOpts } from "../strategies/reflect.js";
 
 import { chatRequestSchema } from "./chat-schema.js";
 import { runChat } from "./run-chat.js";
@@ -28,6 +30,8 @@ export const DEFAULT_TIMEOUT_MS = 180_000;
 export interface ChatAppDeps {
   registry: StrategyRegistry;
   conversations: ConversationStore;
+  summaries: ConversationSummaryStore;
+  summarize: SummarizeFn;
   memories: MemoryStore;
   timeoutMs?: number;
   reflectionOpts?: ReflectionOpts;
@@ -71,6 +75,8 @@ export function createApp(deps: ChatAppDeps): Express {
         userId: parsed.data.userId,
         strategy,
         conversations: deps.conversations,
+        summaries: deps.summaries,
+        summarize: deps.summarize,
         memories: deps.memories,
         timeoutMs,
         distill: deps.distill,

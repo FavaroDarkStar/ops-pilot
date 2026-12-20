@@ -55,6 +55,7 @@ export class SqliteConversationStore implements ConversationStore {
   private readonly selectConversation: StatementSync;
   private readonly insertMessage: StatementSync;
   private readonly selectLastMessages: StatementSync;
+  private readonly selectAllMessages: StatementSync;
 
   constructor(path: string = process.env.OPSPILOT_DB ?? "./data/opspilot.db") {
     if (path !== ":memory:") {
@@ -79,6 +80,12 @@ export class SqliteConversationStore implements ConversationStore {
        WHERE conversation_id = ?
        ORDER BY id DESC
        LIMIT ?`,
+    );
+    this.selectAllMessages = this.database.prepare(
+      `SELECT conversation_id, role, content, created_at
+       FROM messages
+       WHERE conversation_id = ?
+       ORDER BY id ASC`,
     );
   }
 
@@ -114,6 +121,14 @@ export class SqliteConversationStore implements ConversationStore {
       limit,
     ) as unknown as MessageRow[];
     return rows.map(toMessage).reverse();
+  }
+
+  async listMessages(conversationId: string): Promise<ConversationMessage[]> {
+    this.assertExists(conversationId);
+    const rows = this.selectAllMessages.all(
+      conversationId,
+    ) as unknown as MessageRow[];
+    return rows.map(toMessage);
   }
 
   private assertExists(conversationId: string): void {

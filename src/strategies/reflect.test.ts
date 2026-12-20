@@ -254,6 +254,24 @@ test("US3: withReflection(PlanExecuteStrategy) name is reflect:plan-and-execute"
   assert.equal(strategy.name, "reflect:plan-and-execute");
 });
 
+test("011 US1: withReflection sums base promptTokens across critic rounds", async () => {
+  const base = mockBase({
+    run: async () => ({
+      answer: "a",
+      trace: [{ type: "answer", content: "a" }],
+      metrics: { llmCalls: 1, latencyMs: 5, promptTokens: 10 },
+    }),
+  });
+  const critic = sequenceCritic([
+    { approved: false, feedback: "fix" },
+    { approved: true, feedback: "ok" },
+  ]);
+  const strategy = withReflection(base, { critic });
+
+  const result = await strategy.run("q");
+  assert.equal(result.metrics.promptTokens, 20);
+});
+
 test("missing critic and modelFactory with maxReflections > 0 behaves as pass-through", async () => {
   const base = mockBase();
   const strategy = withReflection(base, { maxReflections: 2 });

@@ -3,6 +3,8 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 
 import { createRegistry, resolveStrategy } from "../agents/index.js";
+import { estimateTokens } from "../context/tokens.js";
+import type { SummarizeFn, SummarizeInput } from "../context/summarizer.js";
 import type { ReasoningStrategy, StrategyResult } from "../domain/types.js";
 import { FakeMemoryStore } from "../memory/fake-memory-store.js";
 import {
@@ -11,8 +13,10 @@ import {
 } from "../memory/learning-reflector.js";
 import type { MemoryStore } from "../memory/memory-store.js";
 import { MemoryConversationStore } from "../store/memory-conversation-store.js";
+import { MemoryConversationSummaryStore } from "../store/memory-summary-store.js";
 import type { CriticFn } from "../strategies/reflect.js";
 
+import { composeContextSources } from "./compose-input.js";
 import { createApp, type ChatAppDeps } from "./server.js";
 
 interface FakeStrategy extends ReasoningStrategy {
@@ -24,6 +28,7 @@ function fakeStrategy(options?: {
   answer?: string;
   delayMs?: number;
   llmCalls?: number;
+  promptTokens?: number;
   fail?: Error;
 }): FakeStrategy {
   const calls: string[] = [];
@@ -46,15 +51,79 @@ function fakeStrategy(options?: {
           { type: "observation", content: `obs:${input}` },
           { type: "answer", content: answer },
         ],
-        metrics: { llmCalls: options?.llmCalls ?? 1, latencyMs: 5 },
+        metrics: {
+          llmCalls: options?.llmCalls ?? 1,
+          latencyMs: 5,
+          ...(options?.promptTokens === undefined
+            ? {}
+            : { promptTokens: options.promptTokens }),
+        },
       };
     },
   };
 }
 
-type TestChatDeps = Omit<ChatAppDeps, "conversations" | "memories"> & {
+interface FakeSummarizer {
+  calls: SummarizeInput[];
+  summarize: SummarizeFn;
+}
+
+function fakeSummaryText(
+  previousSummary: string | null,
+  batch: SummarizeInput["batch"],
+): string {
+  const decision =
+    batch.map((entry) => entry.content).find((content) => content.includes("freeze")) ??
+    batch[0]?.content ??
+    "lote";
+  const prefix =
+    previousSummary === null ? "" : `Mescla do resumo anterior. `;
+  const body = `${prefix}Decisao: ${decision}. Fatos e pendencias do plantao. `;
+  return `${body}${"contexto ".repeat(80)}`.slice(0, 600);
+}
+
+function fakeSummarizer(options?: {
+  fail?: Error;
+  empty?: boolean;
+}): FakeSummarizer {
+  const calls: SummarizeInput[] = [];
+  return {
+    calls,
+    summarize: async (input) => {
+      calls.push(input);
+      if (options?.fail) {
+        throw options.fail;
+      }
+      if (options?.empty) {
+        return "   ";
+      }
+      return fakeSummaryText(input.previousSummary, input.batch);
+    },
+  };
+}
+
+async function seedMessages(
+  conversations: MemoryConversationStore,
+  conversationId: string,
+  count: number,
+  planted?: string,
+): Promise<void> {
+  for (let index = 1; index <= count; index += 1) {
+    const role = index % 2 === 1 ? "user" : "assistant";
+    const content =
+      planted !== undefined && index === 1 ? planted : `m${index}`;
+    await conversations.append(conversationId, role, content);
+  }
+}
+
+type TestChatDeps = Omit<
+  ChatAppDeps,
+  "conversations" | "memories" | "summaries" | "summarize"
+> & {
   conversations?: MemoryConversationStore;
   memories?: MemoryStore;
+  summaries?: MemoryConversationSummaryStore;
+  summarize?: SummarizeFn;
 };
 
 async function withServer(
@@ -63,11 +132,20 @@ async function withServer(
     baseUrl: string,
     conversations: MemoryConversationStore,
     memories: MemoryStore,
+    summaries: MemoryConversationSummaryStore,
   ) => Promise<void>,
 ): Promise<void> {
   const conversations = deps.conversations ?? new MemoryConversationStore();
   const memories = deps.memories ?? new FakeMemoryStore();
-  const app = createApp({ ...deps, conversations, memories });
+  const summaries = deps.summaries ?? new MemoryConversationSummaryStore();
+  const summarize = deps.summarize ?? fakeSummarizer().summarize;
+  const app = createApp({
+    ...deps,
+    conversations,
+    memories,
+    summaries,
+    summarize,
+  });
   const server = app.listen(0);
   await new Promise<void>((resolve, reject) => {
     server.once("listening", () => resolve());
@@ -75,7 +153,12 @@ async function withServer(
   });
   const address = server.address() as AddressInfo;
   try {
-    await run(`http://127.0.0.1:${address.port}`, conversations, memories);
+    await run(
+      `http://127.0.0.1:${address.port}`,
+      conversations,
+      memories,
+      summaries,
+    );
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
@@ -101,11 +184,23 @@ function metricsOf(json: Record<string, unknown>): {
   llmCalls: number;
   latencyMs: number;
   historyMessages: number;
+  promptTokens: number;
+  contextBreakdown: {
+    currentMessage: number;
+    history: number;
+    memories: number;
+  };
 } {
   return json.metrics as {
     llmCalls: number;
     latencyMs: number;
     historyMessages: number;
+    promptTokens: number;
+    contextBreakdown: {
+      currentMessage: number;
+      history: number;
+      memories: number;
+    };
   };
 }
 
@@ -367,7 +462,7 @@ test("008 US1: invalid conversationId returns 400 without running strategy", asy
   });
 });
 
-test("008 US3: history window injects at most 12 previous messages", async () => {
+test("008 US3: 14 stored messages keep overflow plus 8 recent verbatim", async () => {
   const react = fakeStrategy({ answer: "turno" });
   const conversations = new MemoryConversationStore();
   const conversationId = await conversations.create();
@@ -384,20 +479,18 @@ test("008 US3: history window injects at most 12 previous messages", async () =>
         conversationId,
       });
       assert.equal(status, 200);
-      assert.equal(metricsOf(json).historyMessages, 12);
+      assert.equal(metricsOf(json).historyMessages, 14);
       const input = react.calls[0] ?? "";
-      assert.equal(input.includes("u1"), false);
-      assert.equal(input.includes("a1"), false);
-      assert.match(input, /user: u2/);
+      assert.match(input, /user: u1/);
       assert.match(input, /assistant: a7/);
-      const stored = await conversations.lastMessages(conversationId, 20);
+      const stored = await conversations.listMessages(conversationId);
       assert.equal(stored.length, 16);
       assert.equal(stored[0]?.content, "u1");
     },
   );
 });
 
-test("008 US3: 1 to 12 stored messages are all injected in order", async () => {
+test("008 US3: 1 to 8 stored messages are all injected in order", async () => {
   const react = fakeStrategy({ answer: "turno" });
   const conversations = new MemoryConversationStore();
   const conversationId = await conversations.create();
@@ -743,6 +836,541 @@ test("010 US2: strategy timeout or error does not schedule learning", async () =
       assert.equal(failed.status, 500);
       await waitForPendingLearning();
       assert.equal(distilled, 0);
+    },
+  );
+});
+
+test("011 US1: POST /chat returns fake strategy promptTokens distinct from chars/4", async () => {
+  const message = "liste alertas ativos";
+  const react = fakeStrategy({ answer: "ok", promptTokens: 42 });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const { status, json } = await postChat(baseUrl, { message });
+    assert.equal(status, 200);
+    assert.equal(metricsOf(json).promptTokens, 42);
+    assert.notEqual(metricsOf(json).promptTokens, estimateTokens(message));
+  });
+});
+
+test("011 US1: POST /chat without usage reports promptTokens 0 and keeps prior metrics", async () => {
+  const react = fakeStrategy({ answer: "ok", llmCalls: 2 });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const { status, json } = await postChat(baseUrl, { message: "oi" });
+    assert.equal(status, 200);
+    assert.equal(metricsOf(json).promptTokens, 0);
+    assert.equal(metricsOf(json).llmCalls, 2);
+    assert.equal(typeof metricsOf(json).latencyMs, "number");
+    assert.equal(metricsOf(json).historyMessages, 0);
+  });
+});
+
+test("011 US1: error responses do not include context metrics", async () => {
+  const react = fakeStrategy();
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const invalid = await postChat(baseUrl, { message: "" });
+    assert.equal(invalid.status, 400);
+    assert.equal("metrics" in invalid.json, false);
+
+    const missing = await postChat(baseUrl, {
+      message: "oi",
+      conversationId: "conv-missing",
+    });
+    assert.equal(missing.status, 404);
+    assert.equal("metrics" in missing.json, false);
+  });
+
+  const slow = fakeStrategy({ delayMs: 80 });
+  await withServer(
+    { registry: createRegistry({ react: slow }), timeoutMs: 20 },
+    async (baseUrl) => {
+      const timedOut = await postChat(baseUrl, { message: "oi" });
+      assert.equal(timedOut.status, 504);
+      assert.equal("metrics" in timedOut.json, false);
+    },
+  );
+
+  const failing = fakeStrategy({ fail: new Error("boom") });
+  await withServer({ registry: createRegistry({ react: failing }) }, async (baseUrl) => {
+    const failed = await postChat(baseUrl, { message: "oi" });
+    assert.equal(failed.status, 500);
+    assert.equal("metrics" in failed.json, false);
+  });
+});
+
+test("011 US2: first turn breakdown estimates only the current message", async () => {
+  const message = "liste alertas ativos";
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const { status, json } = await postChat(baseUrl, { message });
+    assert.equal(status, 200);
+    assert.deepEqual(metricsOf(json).contextBreakdown, {
+      currentMessage: estimateTokens(message),
+      history: 0,
+      memories: 0,
+    });
+  });
+});
+
+test("011 US2: second turn breakdown estimates injected history", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const first = await postChat(baseUrl, { message: "liste incidentes" });
+    const conversationId = String(first.json.conversationId);
+    const second = await postChat(baseUrl, {
+      message: "e os criticos?",
+      conversationId,
+    });
+    assert.equal(second.status, 200);
+    const sources = composeContextSources(
+      [
+        {
+          conversationId,
+          role: "user",
+          content: "liste incidentes",
+          createdAt: new Date(),
+        },
+        {
+          conversationId,
+          role: "assistant",
+          content: "ok",
+          createdAt: new Date(),
+        },
+      ],
+      "e os criticos?",
+    );
+    assert.ok(metricsOf(second.json).contextBreakdown.history > 0);
+    assert.equal(
+      metricsOf(second.json).contextBreakdown.history,
+      estimateTokens(sources.history),
+    );
+    assert.equal(
+      metricsOf(second.json).contextBreakdown.currentMessage,
+      estimateTokens(sources.currentMessage),
+    );
+  });
+});
+
+test("011 US2: recalled memory increases memories breakdown", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const memories = new FakeMemoryStore();
+  const saved = await memories.remember("ana", "checkout cobra com Stripe");
+  await withServer(
+    { registry: createRegistry({ react }), memories },
+    async (baseUrl) => {
+      const message = "qual processador a loja usa?";
+      const { status, json } = await postChat(baseUrl, {
+        message,
+        userId: "ana",
+      });
+      assert.equal(status, 200);
+      const sources = composeContextSources([], message, [
+        {
+          id: saved.id,
+          userId: "ana",
+          fact: saved.fact,
+          score: 1,
+          createdAt: saved.createdAt,
+        },
+      ]);
+      assert.ok(metricsOf(json).contextBreakdown.memories > 0);
+      assert.equal(
+        metricsOf(json).contextBreakdown.memories,
+        estimateTokens(sources.memories),
+      );
+    },
+  );
+});
+
+test("011 US2: turn without userId keeps memories breakdown at 0", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const memories = new FakeMemoryStore();
+  await memories.remember("ana", "checkout cobra com Stripe");
+  await withServer(
+    { registry: createRegistry({ react }), memories },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "qual processador a loja usa?",
+      });
+      assert.equal(status, 200);
+      assert.equal(metricsOf(json).contextBreakdown.memories, 0);
+    },
+  );
+});
+
+test("011 US2: history window estimates overflow plus 8 recent messages", async () => {
+  const react = fakeStrategy({ answer: "turno" });
+  const conversations = new MemoryConversationStore();
+  const conversationId = await conversations.create();
+  for (let index = 1; index <= 7; index += 1) {
+    await conversations.append(conversationId, "user", `u${index}`);
+    await conversations.append(conversationId, "assistant", `a${index}`);
+  }
+
+  await withServer(
+    { registry: createRegistry({ react }), conversations },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "proximo",
+        conversationId,
+      });
+      assert.equal(status, 200);
+      assert.equal(metricsOf(json).historyMessages, 14);
+      const stored = await conversations.listMessages(conversationId);
+      const sources = composeContextSources(stored.slice(0, 14), "proximo");
+      assert.equal(sources.history.includes("u1"), true);
+      assert.equal(
+        metricsOf(json).contextBreakdown.history,
+        estimateTokens(sources.history),
+      );
+    },
+  );
+});
+
+test("012 US1: at most 8 stored messages stay verbatim without summarizing", async () => {
+  const react = fakeStrategy({ answer: "turno" });
+  const conversations = new MemoryConversationStore();
+  const summarizer = fakeSummarizer();
+  const conversationId = await conversations.create();
+  await seedMessages(conversations, conversationId, 8);
+
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      conversations,
+      summarize: summarizer.summarize,
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "proximo",
+        conversationId,
+      });
+      assert.equal(status, 200);
+      assert.equal(metricsOf(json).historyMessages, 8);
+      assert.equal(summarizer.calls.length, 0);
+      const input = react.calls[0] ?? "";
+      assert.match(input, /user: m1/);
+      assert.match(input, /assistant: m8/);
+      assert.equal(input.includes("Resumo da conversa:"), false);
+      const trace = json.trace as Array<{ type: string }>;
+      assert.equal(
+        trace.some((event) => event.type === "summarize"),
+        false,
+      );
+    },
+  );
+});
+
+test("012 US1: 16 stored messages summarize the first batch into context", async () => {
+  const react = fakeStrategy({ answer: "turno", promptTokens: 11 });
+  const conversations = new MemoryConversationStore();
+  const summaries = new MemoryConversationSummaryStore();
+  const summarizer = fakeSummarizer();
+  const conversationId = await conversations.create();
+  await seedMessages(
+    conversations,
+    conversationId,
+    16,
+    "decisao: o freeze de deploys termina dia 15",
+  );
+
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      conversations,
+      summaries,
+      summarize: summarizer.summarize,
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "reabra o contexto",
+        conversationId,
+      });
+      assert.equal(status, 200);
+      assert.equal(summarizer.calls.length, 1);
+      assert.equal(summarizer.calls[0]?.previousSummary, null);
+      assert.equal(summarizer.calls[0]?.batch.length, 8);
+      const stored = await summaries.get(conversationId);
+      assert.ok(stored);
+      assert.equal(stored?.coveredCount, 8);
+      assert.match(stored?.summary ?? "", /freeze de deploys termina dia 15/);
+      assert.equal(estimateTokens(stored?.summary ?? "") <= 150, true);
+      const input = react.calls[0] ?? "";
+      assert.match(input, /Resumo da conversa:/);
+      assert.match(input, /freeze de deploys termina dia 15/);
+      assert.equal(input.includes("user: m9"), true);
+      assert.equal(input.includes("assistant: m16"), true);
+      assert.equal(input.includes("user: decisao: o freeze de deploys termina dia 15"), false);
+      assert.equal(metricsOf(json).historyMessages, 8);
+      assert.equal(metricsOf(json).promptTokens, 11);
+      const sources = composeContextSources(
+        (await conversations.listMessages(conversationId)).slice(8, 16),
+        "reabra o contexto",
+        [],
+        stored?.summary ?? null,
+      );
+      assert.equal(
+        metricsOf(json).contextBreakdown.history,
+        estimateTokens(sources.history),
+      );
+      const remaining = await conversations.listMessages(conversationId);
+      assert.equal(remaining.length, 18);
+      assert.equal(
+        remaining[0]?.content,
+        "decisao: o freeze de deploys termina dia 15",
+      );
+    },
+  );
+});
+
+test("012 US2: overflow after a summary does not resummarize", async () => {
+  const react = fakeStrategy({ answer: "turno" });
+  const conversations = new MemoryConversationStore();
+  const summaries = new MemoryConversationSummaryStore();
+  const summarizer = fakeSummarizer();
+  const conversationId = await conversations.create();
+  await seedMessages(conversations, conversationId, 16);
+
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      conversations,
+      summaries,
+      summarize: summarizer.summarize,
+    },
+    async (baseUrl) => {
+      const first = await postChat(baseUrl, {
+        message: "fecha lote",
+        conversationId,
+      });
+      assert.equal(first.status, 200);
+      const persisted = await summaries.get(conversationId);
+      assert.equal(summarizer.calls.length, 1);
+
+      for (const message of ["t2", "t3", "t4"]) {
+        const next = await postChat(baseUrl, { message, conversationId });
+        assert.equal(next.status, 200);
+        const trace = next.json.trace as Array<{ type: string }>;
+        assert.equal(
+          trace.some((event) => event.type === "summarize"),
+          false,
+        );
+      }
+
+      assert.equal(summarizer.calls.length, 1);
+      assert.equal((await summaries.get(conversationId))?.summary, persisted?.summary);
+      const lastInput = react.calls.at(-1) ?? "";
+      assert.match(lastInput, /Resumo da conversa:/);
+    },
+  );
+});
+
+test("012 US2: next batch of 8 merges previous summary and emits summarize", async () => {
+  const react = fakeStrategy({ answer: "turno" });
+  const conversations = new MemoryConversationStore();
+  const summaries = new MemoryConversationSummaryStore();
+  const summarizer = fakeSummarizer();
+  const conversationId = await conversations.create();
+  await seedMessages(
+    conversations,
+    conversationId,
+    16,
+    "decisao: o freeze de deploys termina dia 15",
+  );
+
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      conversations,
+      summaries,
+      summarize: summarizer.summarize,
+    },
+    async (baseUrl) => {
+      const first = await postChat(baseUrl, {
+        message: "fecha lote",
+        conversationId,
+      });
+      assert.equal(first.status, 200);
+      const firstTrace = first.json.trace as Array<{ type: string; content: string }>;
+      assert.equal(firstTrace[0]?.type, "summarize");
+      const previous = (await summaries.get(conversationId))?.summary ?? "";
+
+      const current = await conversations.listMessages(conversationId);
+      const missing = 24 - current.length;
+      for (let index = 0; index < missing; index += 1) {
+        await conversations.append(
+          conversationId,
+          index % 2 === 0 ? "user" : "assistant",
+          `extra${index + 1}`,
+        );
+      }
+
+      const second = await postChat(baseUrl, {
+        message: "proximo lote",
+        conversationId,
+      });
+      assert.equal(second.status, 200);
+      assert.equal(summarizer.calls.length, 2);
+      assert.equal(summarizer.calls[1]?.previousSummary, previous);
+      assert.equal(summarizer.calls[1]?.batch.length, 8);
+      const merged = await summaries.get(conversationId);
+      assert.equal(merged?.coveredCount, 16);
+      assert.notEqual(merged?.summary, previous);
+      assert.match(merged?.summary ?? "", /Mescla do resumo anterior/);
+      const secondTrace = second.json.trace as Array<{ type: string }>;
+      assert.equal(secondTrace[0]?.type, "summarize");
+    },
+  );
+});
+
+test("012 US2: summarizer failure keeps previous summary and still returns 200", async () => {
+  const react = fakeStrategy({ answer: "turno" });
+  const conversations = new MemoryConversationStore();
+  const summaries = new MemoryConversationSummaryStore();
+  const conversationId = await conversations.create();
+  await summaries.upsert({
+    conversationId,
+    summary: "resumo anterior do freeze",
+    coveredCount: 8,
+    updatedAt: new Date(),
+  });
+  await seedMessages(conversations, conversationId, 24);
+
+  const failing = fakeSummarizer({ fail: new Error("summarizer down") });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      conversations,
+      summaries,
+      summarize: failing.summarize,
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "segue",
+        conversationId,
+      });
+      assert.equal(status, 200);
+      assert.equal((await summaries.get(conversationId))?.summary, "resumo anterior do freeze");
+      assert.equal((await summaries.get(conversationId))?.coveredCount, 8);
+      const trace = json.trace as Array<{ type: string }>;
+      assert.equal(
+        trace.some((event) => event.type === "summarize"),
+        false,
+      );
+      const input = react.calls[0] ?? "";
+      assert.match(input, /resumo anterior do freeze/);
+      assert.match(input, /user: m9/);
+    },
+  );
+
+  const empty = fakeSummarizer({ empty: true });
+  await withServer(
+    {
+      registry: createRegistry({ react: fakeStrategy({ answer: "ok" }) }),
+      conversations,
+      summaries,
+      summarize: empty.summarize,
+    },
+    async (baseUrl) => {
+      const { status } = await postChat(baseUrl, {
+        message: "ainda segue",
+        conversationId,
+      });
+      assert.equal(status, 200);
+      assert.equal((await summaries.get(conversationId))?.coveredCount, 8);
+    },
+  );
+});
+
+test("012 US2: timeout on a batch-eligible turn does not advance coveredCount", async () => {
+  const conversations = new MemoryConversationStore();
+  const summaries = new MemoryConversationSummaryStore();
+  const summarizer = fakeSummarizer();
+  const conversationId = await conversations.create();
+  await seedMessages(conversations, conversationId, 16);
+  const slow = fakeStrategy({ delayMs: 120 });
+
+  await withServer(
+    {
+      registry: createRegistry({ react: slow }),
+      conversations,
+      summaries,
+      summarize: summarizer.summarize,
+      timeoutMs: 40,
+    },
+    async (baseUrl) => {
+      const timedOut = await postChat(baseUrl, {
+        message: "nao grave",
+        conversationId,
+      });
+      assert.equal(timedOut.status, 504);
+      assert.equal(await summaries.get(conversationId), null);
+      assert.equal((await conversations.listMessages(conversationId)).length, 16);
+    },
+  );
+});
+
+test("012 US2: invalid conversation does not call the summarizer", async () => {
+  const react = fakeStrategy();
+  const summarizer = fakeSummarizer();
+  await withServer(
+    { registry: createRegistry({ react }), summarize: summarizer.summarize },
+    async (baseUrl) => {
+      const missing = await postChat(baseUrl, {
+        message: "oi",
+        conversationId: "conv-missing",
+      });
+      assert.equal(missing.status, 404);
+      const invalid = await postChat(baseUrl, {
+        message: "oi",
+        conversationId: "",
+      });
+      assert.equal(invalid.status, 400);
+      const unknown = await postChat(baseUrl, {
+        message: "oi",
+        strategy: "nope",
+      });
+      assert.equal(unknown.status, 422);
+      assert.equal(summarizer.calls.length, 0);
+      assert.deepEqual(react.calls, []);
+    },
+  );
+});
+
+test("012 US3: summaries stay isolated across conversations", async () => {
+  const react = fakeStrategy({ answer: "turno" });
+  const conversations = new MemoryConversationStore();
+  const summaries = new MemoryConversationSummaryStore();
+  const summarizer = fakeSummarizer();
+  const firstId = await conversations.create();
+  const secondId = await conversations.create();
+  await seedMessages(
+    conversations,
+    firstId,
+    16,
+    "decisao: o freeze de deploys termina dia 15",
+  );
+  await seedMessages(conversations, secondId, 4);
+
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      conversations,
+      summaries,
+      summarize: summarizer.summarize,
+    },
+    async (baseUrl) => {
+      await postChat(baseUrl, {
+        message: "resume A",
+        conversationId: firstId,
+      });
+      const second = await postChat(baseUrl, {
+        message: "continua B",
+        conversationId: secondId,
+      });
+      assert.equal(second.status, 200);
+      assert.ok(await summaries.get(firstId));
+      assert.equal(await summaries.get(secondId), null);
+      const input = react.calls.at(-1) ?? "";
+      assert.equal(input.includes("freeze de deploys termina dia 15"), false);
     },
   );
 });

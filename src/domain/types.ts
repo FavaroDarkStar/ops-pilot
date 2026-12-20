@@ -9,7 +9,8 @@ export type TraceEventType =
   | "observation"
   | "plan"
   | "critique"
-  | "answer";
+  | "answer"
+  | "summarize";
 
 export interface Service {
   name: string;
@@ -53,6 +54,13 @@ export interface ConversationMessage {
   createdAt: Date;
 }
 
+export interface ConversationSummary {
+  conversationId: string;
+  summary: string;
+  coveredCount: number;
+  updatedAt: Date;
+}
+
 export interface Memory {
   id: string;
   userId: string;
@@ -83,13 +91,22 @@ export interface TraceEvent {
   timestampMs?: number;
 }
 
+export interface ContextBreakdown {
+  currentMessage: number;
+  history: number;
+  memories: number;
+}
+
 export interface ExecutionMetrics {
   llmCalls: number;
   latencyMs: number;
+  promptTokens?: number;
 }
 
 export interface ChatMetrics extends ExecutionMetrics {
   historyMessages: number;
+  promptTokens: number;
+  contextBreakdown: ContextBreakdown;
 }
 
 export interface StrategyResult {

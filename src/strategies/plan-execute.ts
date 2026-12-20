@@ -5,6 +5,7 @@ import { createReactAgent } from "@langchain/langgraph/prebuilt";
 import type { ChatOpenAI } from "@langchain/openai";
 import { z } from "zod";
 
+import { promptTokensFromUsage, sumPromptTokens } from "../context/tokens.js";
 import type { ReasoningStrategy, StrategyResult, TraceEvent } from "../domain/types.js";
 import { buildPlanExecuteTrace } from "../trace/builder.js";
 
@@ -60,7 +61,26 @@ const PEState = Annotation.Root({
     reducer: (_state, update) => update,
     default: () => 0,
   }),
+  promptTokens: Annotation<number>({
+    reducer: (_state, update) => update,
+    default: () => 0,
+  }),
 });
+
+function structuredOutputParts(raw: unknown): { parsed: unknown; promptTokens: number } {
+  if (
+    typeof raw === "object" &&
+    raw !== null &&
+    "parsed" in raw &&
+    "raw" in raw
+  ) {
+    return {
+      parsed: (raw as { parsed: unknown }).parsed,
+      promptTokens: promptTokensFromUsage(raw),
+    };
+  }
+  return { parsed: raw, promptTokens: promptTokensFromUsage(raw) };
+}
 
 function formatPlan(steps: string[]): string {
   return steps.map((step, index) => `${index + 1}. ${step}`).join("\n");
@@ -136,14 +156,24 @@ export class PlanExecuteStrategy implements ReasoningStrategy {
     const stepLimit = Math.min(MAX_STEPS, this.maxIterations);
 
     const planner = async (state: typeof PEState.State) => {
-      const model = this.modelFactory().withStructuredOutput(planSchema);
+      const model = this.modelFactory().withStructuredOutput(planSchema, {
+        includeRaw: true,
+      });
       let steps: string[];
+      let promptTokens = 0;
       try {
-        const plan = await model.invoke([
-          ["system", PLANNER_PROMPT],
-          ["user", state.input],
-        ]);
-        steps = planSchema.parse(plan).steps.map((step) => step.trim()).filter(Boolean).slice(0, stepLimit);
+        const plan = structuredOutputParts(
+          await model.invoke([
+            ["system", PLANNER_PROMPT],
+            ["user", state.input],
+          ]),
+        );
+        promptTokens = plan.promptTokens;
+        steps = planSchema
+          .parse(plan.parsed)
+          .steps.map((step) => step.trim())
+          .filter(Boolean)
+          .slice(0, stepLimit);
       } catch {
         steps = [`Execute o pedido com as tools disponíveis: ${state.input}`];
       }
@@ -154,6 +184,7 @@ export class PlanExecuteStrategy implements ReasoningStrategy {
         plan: steps,
         trace: [{ type: "plan" as const, content: formatPlan(steps) }],
         llmCalls: state.llmCalls + 1,
+        promptTokens: state.promptTokens + promptTokens,
       };
     };
 
@@ -181,6 +212,7 @@ export class PlanExecuteStrategy implements ReasoningStrategy {
         done: [[currentStep, stepResult]] as [string, string][],
         trace: toolTrace(result.messages),
         llmCalls: state.llmCalls + aiCalls,
+        promptTokens: state.promptTokens + sumPromptTokens(result.messages),
       };
     };
 
@@ -198,23 +230,30 @@ export class PlanExecuteStrategy implements ReasoningStrategy {
         return { answer, trace: [{ type: "answer" as const, content: answer }] };
       }
 
-      const model = this.modelFactory().withStructuredOutput(replanSchema);
+      const model = this.modelFactory().withStructuredOutput(replanSchema, {
+        includeRaw: true,
+      });
       let decision: z.infer<typeof replanSchema>;
+      let promptTokens = 0;
       try {
-        const raw = await model.invoke([
-          ["system", REPLANNED_PROMPT],
-          [
-            "user",
-            `Pedido: ${state.input}\nConcluídos (done):\n${doneAsText(state.done)}\nPlano restante:\n${formatPlan(state.plan) || "nenhum"}`,
-          ],
-        ]);
-        decision = replanSchema.parse(raw);
+        const raw = structuredOutputParts(
+          await model.invoke([
+            ["system", REPLANNED_PROMPT],
+            [
+              "user",
+              `Pedido: ${state.input}\nConcluídos (done):\n${doneAsText(state.done)}\nPlano restante:\n${formatPlan(state.plan) || "nenhum"}`,
+            ],
+          ]),
+        );
+        promptTokens = raw.promptTokens;
+        decision = replanSchema.parse(raw.parsed);
       } catch {
         const answer = finishFromDone(state);
         return {
           answer,
           trace: [{ type: "answer" as const, content: answer }],
           llmCalls: state.llmCalls + 1,
+          promptTokens: state.promptTokens + promptTokens,
         };
       }
 
@@ -224,6 +263,7 @@ export class PlanExecuteStrategy implements ReasoningStrategy {
           answer,
           trace: [{ type: "answer" as const, content: answer }],
           llmCalls: state.llmCalls + 1,
+          promptTokens: state.promptTokens + promptTokens,
         };
       }
 
@@ -236,12 +276,14 @@ export class PlanExecuteStrategy implements ReasoningStrategy {
             answer,
             trace: [{ type: "answer" as const, content: answer }],
             llmCalls: state.llmCalls + 1,
+            promptTokens: state.promptTokens + promptTokens,
           };
         }
         return {
           plan: revised,
           trace: [{ type: "critique" as const, content: formatPlan(revised) }],
           llmCalls: state.llmCalls + 1,
+          promptTokens: state.promptTokens + promptTokens,
         };
       }
 
@@ -251,12 +293,14 @@ export class PlanExecuteStrategy implements ReasoningStrategy {
           answer,
           trace: [{ type: "answer" as const, content: answer }],
           llmCalls: state.llmCalls + 1,
+          promptTokens: state.promptTokens + promptTokens,
         };
       }
 
       return {
         trace: [{ type: "critique" as const, content: "Seguir o plano restante." }],
         llmCalls: state.llmCalls + 1,
+        promptTokens: state.promptTokens + promptTokens,
       };
     };
 
@@ -302,7 +346,15 @@ export class PlanExecuteStrategy implements ReasoningStrategy {
           .compile();
 
     const result = await graph.invoke(
-      { input, plan: [], done: [], answer: "", trace: [], llmCalls: 0 },
+      {
+        input,
+        plan: [],
+        done: [],
+        answer: "",
+        trace: [],
+        llmCalls: 0,
+        promptTokens: 0,
+      },
       { recursionLimit: Math.max(10, stepLimit * 5) },
     );
 
@@ -318,6 +370,7 @@ export class PlanExecuteStrategy implements ReasoningStrategy {
       metrics: {
         llmCalls: result.llmCalls,
         latencyMs: Date.now() - startedAt,
+        promptTokens: result.promptTokens,
       },
     };
   }

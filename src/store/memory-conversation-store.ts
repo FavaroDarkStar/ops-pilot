@@ -44,6 +44,12 @@ export class MemoryConversationStore implements ConversationStore {
     return list.slice(-limit).map((message) => ({ ...message }));
   }
 
+  async listMessages(conversationId: string): Promise<ConversationMessage[]> {
+    this.assertExists(conversationId);
+    const list = this.messages.get(conversationId) ?? [];
+    return list.map((message) => ({ ...message }));
+  }
+
   private assertExists(conversationId: string): void {
     if (!this.conversations.has(conversationId)) {
       throw new ConversationNotFoundError(conversationId);
