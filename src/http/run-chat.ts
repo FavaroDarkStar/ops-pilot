@@ -6,6 +6,8 @@ import type {
   StrategyResult,
   TraceEvent,
 } from "../domain/types.js";
+import type { MemoryStore } from "../memory/memory-store.js";
+import { runWithMemoryTurn } from "../memory/turn-context.js";
 import type { ConversationStore } from "../store/conversation-store.js";
 
 import { composeStrategyInput } from "./compose-input.js";
@@ -15,8 +17,10 @@ export const HISTORY_WINDOW = 12;
 export interface ChatTurnInput {
   message: string;
   conversationId?: string;
+  userId?: string;
   strategy: ReasoningStrategy;
   conversations: ConversationStore;
+  memories: MemoryStore;
   timeoutMs: number;
 }
 
@@ -56,9 +60,14 @@ export async function runChat(input: ChatTurnInput): Promise<ChatTurnResult> {
     conversationId,
     HISTORY_WINDOW,
   );
-  const strategyInput = composeStrategyInput(history, input.message);
+  const hits =
+    input.userId === undefined
+      ? []
+      : await input.memories.recall(input.userId, input.message);
+  const strategyInput = composeStrategyInput(history, input.message, hits);
   const result = await runWithTimeout(
-    () => input.strategy.run(strategyInput),
+    () =>
+      runWithMemoryTurn(input.userId, () => input.strategy.run(strategyInput)),
     input.timeoutMs,
   );
 

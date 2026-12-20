@@ -53,6 +53,21 @@ export interface ConversationMessage {
   createdAt: Date;
 }
 
+export interface Memory {
+  id: string;
+  userId: string;
+  fact: string;
+  createdAt: Date;
+}
+
+export interface RecallHit {
+  id: string;
+  userId: string;
+  fact: string;
+  score: number;
+  createdAt: Date;
+}
+
 export interface TraceEvent {
   type: TraceEventType;
   content: string;

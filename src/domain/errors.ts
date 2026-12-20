@@ -55,3 +55,22 @@ export class ConversationNotFoundError extends Error {
     this.conversationId = conversationId;
   }
 }
+
+export class InvalidMemoryFactError extends Error {
+  constructor() {
+    super("Memory fact must be a non-empty string");
+    this.name = "InvalidMemoryFactError";
+  }
+}
+
+export class MemoryNotFoundError extends Error {
+  readonly memoryId: string;
+  readonly userId: string;
+
+  constructor(userId: string, memoryId: string) {
+    super(`Memory not found: ${memoryId}`);
+    this.name = "MemoryNotFoundError";
+    this.userId = userId;
+    this.memoryId = memoryId;
+  }
+}

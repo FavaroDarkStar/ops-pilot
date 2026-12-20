@@ -16,6 +16,7 @@ import {
   UnknownStrategyError,
 } from "../domain/errors.js";
 import type { ReflectionOpts } from "../strategies/reflect.js";
+import type { MemoryStore } from "../memory/memory-store.js";
 import type { ConversationStore } from "../store/conversation-store.js";
 
 import { chatRequestSchema } from "./chat-schema.js";
@@ -26,6 +27,7 @@ export const DEFAULT_TIMEOUT_MS = 180_000;
 export interface ChatAppDeps {
   registry: StrategyRegistry;
   conversations: ConversationStore;
+  memories: MemoryStore;
   timeoutMs?: number;
   reflectionOpts?: ReflectionOpts;
 }
@@ -64,8 +66,10 @@ export function createApp(deps: ChatAppDeps): Express {
       const result = await runChat({
         message: parsed.data.message,
         conversationId: parsed.data.conversationId,
+        userId: parsed.data.userId,
         strategy,
         conversations: deps.conversations,
+        memories: deps.memories,
         timeoutMs,
       });
       res.status(200).json({

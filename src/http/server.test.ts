@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { createRegistry, resolveStrategy } from "../agents/index.js";
 import type { ReasoningStrategy, StrategyResult } from "../domain/types.js";
+import { FakeMemoryStore } from "../memory/fake-memory-store.js";
 import { MemoryConversationStore } from "../store/memory-conversation-store.js";
 import type { CriticFn } from "../strategies/reflect.js";
 
@@ -46,16 +47,22 @@ function fakeStrategy(options?: {
   };
 }
 
-type TestChatDeps = Omit<ChatAppDeps, "conversations"> & {
+type TestChatDeps = Omit<ChatAppDeps, "conversations" | "memories"> & {
   conversations?: MemoryConversationStore;
+  memories?: FakeMemoryStore;
 };
 
 async function withServer(
   deps: TestChatDeps,
-  run: (baseUrl: string, conversations: MemoryConversationStore) => Promise<void>,
+  run: (
+    baseUrl: string,
+    conversations: MemoryConversationStore,
+    memories: FakeMemoryStore,
+  ) => Promise<void>,
 ): Promise<void> {
   const conversations = deps.conversations ?? new MemoryConversationStore();
-  const app = createApp({ ...deps, conversations });
+  const memories = deps.memories ?? new FakeMemoryStore();
+  const app = createApp({ ...deps, conversations, memories });
   const server = app.listen(0);
   await new Promise<void>((resolve, reject) => {
     server.once("listening", () => resolve());
@@ -63,7 +70,7 @@ async function withServer(
   });
   const address = server.address() as AddressInfo;
   try {
-    await run(`http://127.0.0.1:${address.port}`, conversations);
+    await run(`http://127.0.0.1:${address.port}`, conversations, memories);
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
@@ -439,6 +446,95 @@ test("008 US4: timeout does not persist the failed turn", async () => {
         stored.map((message) => message.content),
         ["abre", "ok"],
       );
+    },
+  );
+});
+
+test("009 US1: POST /chat with userId injects recalled fact", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const memories = new FakeMemoryStore();
+  const saved = await memories.remember("ana", "checkout cobra com Stripe");
+  await withServer(
+    { registry: createRegistry({ react }), memories },
+    async (baseUrl) => {
+      const { status } = await postChat(baseUrl, {
+        message: "qual processador a loja usa?",
+        userId: "ana",
+      });
+      assert.equal(status, 200);
+      const input = react.calls[0] ?? "";
+      assert.match(input, /Memórias relevantes:/);
+      assert.match(input, new RegExp(`\\[${saved.id}\\] checkout cobra com Stripe`));
+    },
+  );
+});
+
+test("009 US1: POST /chat without userId does not inject memory", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const memories = new FakeMemoryStore();
+  await memories.remember("ana", "checkout cobra com Stripe");
+  await withServer(
+    { registry: createRegistry({ react }), memories },
+    async (baseUrl) => {
+      const { status } = await postChat(baseUrl, {
+        message: "qual processador a loja usa?",
+      });
+      assert.equal(status, 200);
+      assert.deepEqual(react.calls, ["qual processador a loja usa?"]);
+    },
+  );
+});
+
+test("009 US1: invalid userId returns 400 without running strategy", async () => {
+  const react = fakeStrategy();
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const empty = await postChat(baseUrl, { message: "oi", userId: "" });
+    assert.equal(empty.status, 400);
+    const spaces = await postChat(baseUrl, { message: "oi", userId: "   " });
+    assert.equal(spaces.status, 400);
+    const wrongType = await postChat(baseUrl, { message: "oi", userId: 12 });
+    assert.equal(wrongType.status, 400);
+    assert.deepEqual(react.calls, []);
+  });
+});
+
+test("009 US1: userId with no facts still returns 200 without memory block", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const { status } = await postChat(baseUrl, {
+      message: "liste alertas",
+      userId: "ana",
+    });
+    assert.equal(status, 200);
+    assert.deepEqual(react.calls, ["liste alertas"]);
+  });
+});
+
+test("009 US1: history and recalled facts share the same prompt", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const memories = new FakeMemoryStore();
+  const conversations = new MemoryConversationStore();
+  await memories.remember("ana", "prefere cafe");
+  const conversationId = await conversations.create();
+  await conversations.append(conversationId, "user", "oi");
+  await conversations.append(conversationId, "assistant", "ola");
+
+  await withServer(
+    { registry: createRegistry({ react }), memories, conversations },
+    async (baseUrl) => {
+      const { status } = await postChat(baseUrl, {
+        message: "e agora?",
+        conversationId,
+        userId: "ana",
+      });
+      assert.equal(status, 200);
+      const input = react.calls[0] ?? "";
+      const memoryAt = input.indexOf("Memórias relevantes:");
+      const historyAt = input.indexOf("Histórico da conversa:");
+      assert.ok(memoryAt >= 0);
+      assert.ok(historyAt > memoryAt);
+      assert.match(input, /prefere cafe/);
+      assert.match(input, /user: oi/);
     },
   );
 });

@@ -5,13 +5,16 @@ import { createRegistry } from "./agents/index.js";
 import { ConfigError } from "./domain/errors.js";
 import { createApp, startServer } from "./http/server.js";
 import { createModel } from "./llm/factory.js";
+import { SqliteMemoryStore } from "./memory/memory-store.js";
 import { seedStore } from "./store/seed.js";
 import { SqliteConversationStore } from "./store/sqlite-conversation-store.js";
 import { SqliteOpsStore } from "./store/sqlite-ops-store.js";
 import type { OpsStore } from "./store/store.js";
 import { PlanExecuteStrategy } from "./strategies/plan-execute.js";
 import { ReactStrategy } from "./strategies/react.js";
+import { createForgetTool } from "./tools/forget.js";
 import { createTools } from "./tools/index.js";
+import { createRememberTool } from "./tools/remember.js";
 
 export { createModel } from "./llm/factory.js";
 export { ReactStrategy } from "./strategies/react.js";
@@ -45,7 +48,12 @@ export async function main(): Promise<void> {
 
   const store = await createStore();
   const conversations = new SqliteConversationStore(opspilotDbPath());
-  const tools = createTools(store);
+  const memories = new SqliteMemoryStore(opspilotDbPath());
+  const tools = [
+    ...createTools(store),
+    createRememberTool(memories),
+    createForgetTool(memories),
+  ];
   const registry = createRegistry({
     react: new ReactStrategy({
       modelFactory: createModel,
@@ -62,6 +70,7 @@ export async function main(): Promise<void> {
   const app = createApp({
     registry,
     conversations,
+    memories,
     reflectionOpts: { modelFactory: createModel },
   });
   const port = Number(process.env.PORT ?? 3000);
