@@ -35,7 +35,7 @@ Alinhado à aula: uma responsabilidade por pasta.
 - `strategies/` — `react`, `plan-execute`, `reflect`
 - `agents/index.ts` — registry nome → estratégia; `reflect` aplica `withReflection`
 - `http/` — `POST /chat` (Express + zod)
-- `tools/` — `list-alerts`, `open-incident`, `resolve-incident`, `list-incidents`, `consultar-runbook` + `index.ts` (`createTools`)
+- `tools/` — `list-alerts`, `open-incident`, `resolve-incident`, `list-incidents`, `consultar-runbook`, `check-provider-status` + `index.ts` (`createTools`)
 - `store/` — contrato de store operacional, `SqliteOpsStore`, memória (testes/bench), seed
 - persistência SQLite no store (sem pasta `models/` Sequelize)
 - `domain/`, `trace/` — tipos/erros e formatação de trace
@@ -60,5 +60,5 @@ speckit.specify → speckit.plan → speckit.tasks → speckit.implement
 ```
 
 <!-- SPECKIT START -->
-Plano vigente: `specs/005-sqlite-ops-store/plan.md`.
+Plano vigente: `specs/006-check-provider-status/plan.md`.
 <!-- SPECKIT END -->

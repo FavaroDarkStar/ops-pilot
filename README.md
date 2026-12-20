@@ -124,6 +124,7 @@ Cada fatia deixa artefatos em `specs/`:
 | `003-reflection-layer` | `withReflection`, crítico, `reflect:*` na arena |
 | `004-chat-api` | `POST /chat`, registry, timeout, testes HTTP sem rede |
 | `005-sqlite-ops-store` | `SqliteOpsStore`, seed Mercadinho, tools `list_incidents` e `consultar_runbook` |
+| `006-check-provider-status` | Tool `check_provider_status` (statuspage GitHub/Cloudflare) |
 
 A constitution (`specs/constitution.md` e `.specify/memory/constitution.md`) fixa: agente no centro, MVC, Zod na fronteira, erros de domínio, teste junto da lógica, sem segredo no Git, spec antes de código.
 
@@ -146,7 +147,7 @@ src/
 ├── llm/factory.ts          createModel() — OpenRouter, temperature 0
 ├── strategies/             react, plan-execute, reflect
 ├── agents/index.ts         registry nome → estratégia
-├── tools/                  list_alerts, open_incident, resolve_incident, list_incidents, consultar_runbook
+├── tools/                  list_alerts, open_incident, resolve_incident, list_incidents, consultar_runbook, check_provider_status
 ├── store/                  OpsStore: SqliteOpsStore, MemoryStore, seed Mercadinho, bench-seed
 ├── domain/                 tipos e erros
 ├── trace/                  montagem do trace a partir das mensagens

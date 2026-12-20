@@ -111,7 +111,7 @@ test("tool schemas convert to JSON Schema for the agent", async () => {
   });
 });
 
-test("createTools registers five tools in contract order", async () => {
+test("createTools registers six tools in contract order", async () => {
   await withSeededStore(async (store) => {
     const names = createTools(store).map((tool) => tool.name);
     assert.deepEqual(names, [
@@ -120,6 +120,7 @@ test("createTools registers five tools in contract order", async () => {
       "resolve_incident",
       "list_incidents",
       "consultar_runbook",
+      "check_provider_status",
     ]);
   });
 });
