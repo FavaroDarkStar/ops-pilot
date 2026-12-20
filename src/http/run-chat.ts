@@ -1,3 +1,4 @@
+import { buildContext } from "../context/context-builder.js";
 import {
   PRUNE_BATCH,
   RECENT_WINDOW,
@@ -23,8 +24,6 @@ import type { MemoryStore } from "../memory/memory-store.js";
 import { runWithMemoryTurn } from "../memory/turn-context.js";
 import type { ConversationStore } from "../store/conversation-store.js";
 import type { ConversationSummaryStore } from "../store/summary-store.js";
-
-import { composeContextSources } from "./compose-input.js";
 
 export const HISTORY_WINDOW = RECENT_WINDOW;
 
@@ -129,12 +128,12 @@ export async function runChat(input: ChatTurnInput): Promise<ChatTurnResult> {
     input.userId === undefined
       ? []
       : await input.memories.recall(input.userId, input.message);
-  const sources = composeContextSources(
-    verbatim,
-    input.message,
-    hits,
-    summaryText,
-  );
+  const sources = buildContext({
+    memories: hits,
+    summary: summaryText,
+    window: verbatim,
+    message: input.message,
+  });
   const strategyInput = sources.input;
   const result = await runWithTimeout(
     () =>
@@ -174,7 +173,7 @@ export async function runChat(input: ChatTurnInput): Promise<ChatTurnResult> {
     trace,
     metrics: {
       ...result.metrics,
-      historyMessages: verbatim.length,
+      historyMessages: sources.historyMessages,
       promptTokens: result.metrics.promptTokens ?? 0,
       contextBreakdown: {
         currentMessage: estimateTokens(sources.currentMessage),

@@ -35,8 +35,8 @@ Alinhado à aula: uma responsabilidade por pasta.
 - `llm/factory.ts` — `createModel()` (OpenRouter)
 - `strategies/` — `react`, `plan-execute`, `reflect`
 - `agents/index.ts` — registry nome → estratégia; `reflect` aplica `withReflection`
-- `context/` — `tokens.ts` (`estimateTokens` chars/4 e usage real de prompt); `prune.ts` (janela recente de 8); `summarizer.ts` (resumo ~150 tokens)
-- `http/` — `POST /chat` (Express + zod); `runChat` persiste conversa, injeta as 8 mensagens recentes, o overflow ainda não resumido e o resumo de `conversation_summaries`; com `userId`, o recall semântico; `metrics` inclui `promptTokens` real e `contextBreakdown` estimado; o `trace` ganha `summarize` quando o lote é persistido; após resposta ok agenda o refletor de aprendizado
+- `context/` — `tokens.ts` (`estimateTokens` chars/4 e usage real de prompt); `prune.ts` (janela recente de 8); `summarizer.ts` (resumo ~150 tokens); `context-builder.ts` (monta o prompt de todas as estratégias com teto por seção via `CONTEXT_BUDGET_*`: resumo 200, janela 1200 corta as mais antigas, memórias 300 corta o menor score; system e mensagem intocáveis)
+- `http/` — `POST /chat` (Express + zod); `runChat` persiste conversa, injeta as 8 mensagens recentes, o overflow ainda não resumido e o resumo de `conversation_summaries`; com `userId`, o recall semântico; o prompt passa por `buildContext` antes da estratégia; `metrics` inclui `promptTokens` real e `contextBreakdown` estimado após o corte; o `trace` ganha `summarize` quando o lote é persistido; após resposta ok agenda o refletor de aprendizado
 - `mcp/` — servidor MCP stdio `opspilot` (`list_alerts`, `open_incident`, `resolve_incident`)
 - `tools/` — `list-alerts`, `open-incident`, `resolve-incident`, `list-incidents`, `consultar-runbook`, `check-provider-status` + `index.ts` (`createTools`); `remember` / `forget` / `forget_preference` só no bootstrap HTTP
 - `memory/` — `embeddings.ts` (MiniLM lazy singleton), `memory-store.ts` (`MemoryStore` / `SqliteMemoryStore`), `learning-reflector.ts` (destila fato durável após o turno)
@@ -64,5 +64,5 @@ speckit.specify → speckit.plan → speckit.tasks → speckit.implement
 ```
 
 <!-- SPECKIT START -->
-Plano vigente: `specs/012-history-summarization/plan.md`.
+Plano vigente: `specs/013-context-section-budget/plan.md`.
 <!-- SPECKIT END -->

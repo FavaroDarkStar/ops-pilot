@@ -3,9 +3,15 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 
 import { createRegistry, resolveStrategy } from "../agents/index.js";
+import { buildContext } from "../context/context-builder.js";
 import { estimateTokens } from "../context/tokens.js";
 import type { SummarizeFn, SummarizeInput } from "../context/summarizer.js";
-import type { ReasoningStrategy, StrategyResult } from "../domain/types.js";
+import type {
+  Memory,
+  ReasoningStrategy,
+  RecallHit,
+  StrategyResult,
+} from "../domain/types.js";
 import { FakeMemoryStore } from "../memory/fake-memory-store.js";
 import {
   waitForPendingLearning,
@@ -1373,4 +1379,207 @@ test("012 US3: summaries stay isolated across conversations", async () => {
       assert.equal(input.includes("freeze de deploys termina dia 15"), false);
     },
   );
+});
+
+async function withBudgetEnv(
+  values: Record<string, string | undefined>,
+  run: () => Promise<void>,
+): Promise<void> {
+  const previous = {
+    CONTEXT_BUDGET_SUMMARY: process.env.CONTEXT_BUDGET_SUMMARY,
+    CONTEXT_BUDGET_WINDOW: process.env.CONTEXT_BUDGET_WINDOW,
+    CONTEXT_BUDGET_MEMORIES: process.env.CONTEXT_BUDGET_MEMORIES,
+  };
+  try {
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    await run();
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+}
+
+test("013 US1: react and plan-and-execute receive the same buildContext input", async () => {
+  const conversations = new MemoryConversationStore();
+  const reactId = await conversations.create();
+  const planId = await conversations.create();
+  await conversations.append(reactId, "user", "oi");
+  await conversations.append(reactId, "assistant", "ola");
+  await conversations.append(planId, "user", "oi");
+  await conversations.append(planId, "assistant", "ola");
+
+  const react = fakeStrategy({ name: "react", answer: "from-react" });
+  const plan = fakeStrategy({ name: "plan-and-execute", answer: "from-plan" });
+  await withServer(
+    {
+      registry: createRegistry({ react, "plan-and-execute": plan }),
+      conversations,
+    },
+    async (baseUrl) => {
+      const first = await postChat(baseUrl, {
+        message: "e agora?",
+        conversationId: reactId,
+        strategy: "react",
+      });
+      const second = await postChat(baseUrl, {
+        message: "e agora?",
+        conversationId: planId,
+        strategy: "plan-and-execute",
+      });
+      assert.equal(first.status, 200);
+      assert.equal(second.status, 200);
+      const expected = buildContext({
+        window: [
+          {
+            conversationId: reactId,
+            role: "user",
+            content: "oi",
+            createdAt: new Date(),
+          },
+          {
+            conversationId: reactId,
+            role: "assistant",
+            content: "ola",
+            createdAt: new Date(),
+          },
+        ],
+        message: "e agora?",
+      }).input;
+      assert.equal(react.calls[0], expected);
+      assert.equal(plan.calls[0], expected);
+    },
+  );
+});
+
+test("013 US3: low CONTEXT_BUDGET_WINDOW drops oldest messages and updates metrics", async () => {
+  const conversations = new MemoryConversationStore();
+  const conversationId = await conversations.create();
+  await conversations.append(conversationId, "user", `antiga-${"a".repeat(80)}`);
+  await conversations.append(conversationId, "assistant", `meio-${"b".repeat(80)}`);
+  await conversations.append(conversationId, "user", "recente");
+  const stored = await conversations.listMessages(conversationId);
+
+  await withBudgetEnv({ CONTEXT_BUDGET_WINDOW: "20" }, async () => {
+    const react = fakeStrategy({ answer: "ok" });
+    await withServer(
+      { registry: createRegistry({ react }), conversations },
+      async (baseUrl) => {
+        const { status, json } = await postChat(baseUrl, {
+          message: "proximo",
+          conversationId,
+        });
+        assert.equal(status, 200);
+        const input = react.calls[0] ?? "";
+        assert.equal(input.includes("antiga-"), false);
+        assert.equal(input.includes("recente"), true);
+        assert.ok(metricsOf(json).historyMessages < 3);
+        const assembled = buildContext({
+          window: stored,
+          message: "proximo",
+        });
+        assert.equal(
+          metricsOf(json).historyMessages,
+          assembled.historyMessages,
+        );
+        assert.equal(
+          metricsOf(json).contextBreakdown.history,
+          estimateTokens(assembled.history),
+        );
+      },
+    );
+  });
+});
+
+test("013 US3: low CONTEXT_BUDGET_MEMORIES drops lowest score and updates breakdown", async () => {
+  const hits: RecallHit[] = [
+    {
+      id: "high",
+      userId: "ana",
+      fact: "fato-alto",
+      score: 0.95,
+      createdAt: new Date("2026-12-20T00:00:02.000Z"),
+    },
+    {
+      id: "low",
+      userId: "ana",
+      fact: `fato-baixo-${"z".repeat(80)}`,
+      score: 0.31,
+      createdAt: new Date("2026-12-20T00:00:01.000Z"),
+    },
+  ];
+  const memories: MemoryStore = {
+    async remember(): Promise<Memory> {
+      throw new Error("unused");
+    },
+    async recall(): Promise<RecallHit[]> {
+      return hits;
+    },
+    async forget(): Promise<void> {},
+  };
+
+  await withBudgetEnv({ CONTEXT_BUDGET_MEMORIES: "12" }, async () => {
+    const react = fakeStrategy({ answer: "ok" });
+    await withServer(
+      { registry: createRegistry({ react }), memories },
+      async (baseUrl) => {
+        const { status, json } = await postChat(baseUrl, {
+          message: "qual fato vale?",
+          userId: "ana",
+        });
+        assert.equal(status, 200);
+        const input = react.calls[0] ?? "";
+        assert.equal(input.includes("fato-alto"), true);
+        assert.equal(input.includes("fato-baixo-"), false);
+        const assembled = buildContext({
+          memories: hits,
+          message: "qual fato vale?",
+        });
+        assert.equal(
+          metricsOf(json).contextBreakdown.memories,
+          estimateTokens(assembled.memories),
+        );
+      },
+    );
+  });
+});
+
+test("013 US4: first turn still estimates only the raw current message", async () => {
+  const message = "liste alertas ativos";
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const { status, json } = await postChat(baseUrl, { message });
+    assert.equal(status, 200);
+    assert.equal(metricsOf(json).contextBreakdown.currentMessage, estimateTokens(message));
+    assert.deepEqual(react.calls, [message]);
+  });
+});
+
+test("013 US4: 400 / 404 / 422 do not run the strategy", async () => {
+  const react = fakeStrategy();
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const invalid = await postChat(baseUrl, { message: "" });
+    const missing = await postChat(baseUrl, {
+      message: "oi",
+      conversationId: "conv-missing",
+    });
+    const unknown = await postChat(baseUrl, {
+      message: "oi",
+      strategy: "nope",
+    });
+    assert.equal(invalid.status, 400);
+    assert.equal(missing.status, 404);
+    assert.equal(unknown.status, 422);
+    assert.deepEqual(react.calls, []);
+  });
 });

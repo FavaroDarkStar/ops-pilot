@@ -106,6 +106,7 @@ O gabarito olha o **estado do store**, não só o texto. `miss` = rodou e errou 
 - `200` `{ conversationId, answer, trace, metrics }` — a resposta não espera o aprendizado
 - `metrics` inclui `promptTokens` (usage real somado do turno) e `contextBreakdown` estimado por pedido, histórico e memórias
 - o prompt leva as 8 mensagens recentes por extenso; o que sai dessa janela vira resumo em lote de 8, persistido em `conversation_summaries` e reaparece no contexto com o evento `summarize`
+- `buildContext` monta o prompt de todas as estratégias com teto por seção (`CONTEXT_BUDGET_SUMMARY=200`, `CONTEXT_BUDGET_WINDOW=1200`, `CONTEXT_BUDGET_MEMORIES=300`); system e o pedido atual não são cortados
 - `400` body inválido (issues do Zod)
 - `422` estratégia fora do registry
 - `504` se a execução passar de 180s
@@ -136,6 +137,7 @@ Cada fatia deixa artefatos em `specs/`:
 | `010-learning-reflector` | Refletor após a resposta; tool `forget_preference` |
 | `011-context-token-metrics` | `promptTokens` real e `contextBreakdown` estimado no `/chat` |
 | `012-history-summarization` | Janela recente de 8, resumo em lote e evento `summarize` |
+| `013-context-section-budget` | Montador de prompt com teto por seção (`CONTEXT_BUDGET_*`) |
 
 A constitution (`specs/constitution.md` e `.specify/memory/constitution.md`) fixa: agente no centro, MVC, Zod na fronteira, erros de domínio, teste junto da lógica, sem segredo no Git, spec antes de código.
 
@@ -159,6 +161,7 @@ src/
 ├── context/tokens.ts       estimateTokens (chars/4) + usage real de prompt
 ├── context/prune.ts        janela recente de 8 + lote de resumo
 ├── context/summarizer.ts   resumo ~150 tokens mesclado ao anterior
+├── context/context-builder.ts  prompt único com teto por seção
 ├── strategies/             react, plan-execute, reflect
 ├── agents/index.ts         registry nome → estratégia
 ├── tools/                  list_alerts, open_incident, resolve_incident, list_incidents, consultar_runbook, check_provider_status, remember, forget, forget_preference
