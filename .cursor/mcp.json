@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "opspilot": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${workspaceFolder}/node_modules/tsx/dist/cli.mjs",
+        "--env-file=${workspaceFolder}/.env",
+        "${workspaceFolder}/src/mcp/server.ts"
+      ]
+    }
+  }
+}

@@ -15,6 +15,7 @@ Um plantonista pergunta, em linguagem natural, o que está acontecendo na opera�
 | Arena | `npm run arena` | Comparar estratégias no mesmo pedido, com trace e métricas |
 | Bench | `npm run bench` | Bateria fixa C1/C2/C3; acerto conferido no **estado do store** |
 | API | `POST /chat` | Cliente HTTP envia `message` e recebe `{ answer, trace, metrics }` |
+| MCP | `npm run mcp` | Cliente MCP stdio lista alertas, abre e resolve incidentes |
 
 Seed de produção (Mercadinho): 5 serviços (`checkout`, `payments`, `auth`, `catalog`, `inventory`), 6 alertas (3 `firing`, 3 `resolved`) e runbooks de `checkout`, `payments` e `auth`. Persistência: SQLite em `OPSPILOT_DB` (default `./data/opspilot.db`; `data/` ignorado pelo Git). O contrato `OpsStore` também tem `MemoryStore` para testes e para o bench, que carrega `src/store/bench-seed.json` para C1–C3 reproduzíveis.
 
@@ -152,6 +153,7 @@ src/
 ├── domain/                 tipos e erros
 ├── trace/                  montagem do trace a partir das mensagens
 ├── http/                   Express, schema Zod, POST /chat
+├── mcp/server.ts           servidor MCP stdio (`npm run mcp`)
 ├── arena.ts                CLI de comparação
 ├── bench.ts                C1/C2/C3
 └── index.ts                sobe o servidor HTTP (npm run dev)
@@ -205,6 +207,12 @@ API:
 npm run dev
 ```
 
+MCP (stdio; diagnóstico só em stderr):
+
+```bash
+npm run mcp
+```
+
 Em outro terminal (PowerShell):
 
 ```powershell
@@ -216,7 +224,7 @@ Porta padrão: `3000` (ou `PORT`). Timeout da API: 180 segundos.
 
 ## Testes
 
-`npm test` cobre store SQLite (`:memory:`), tools, trace, parse da arena, decorator de reflexão, checks do bench e integração HTTP com estratégia fake. Esses testes não dependem de OpenRouter.
+`npm test` cobre store SQLite (`:memory:`), tools, trace, parse da arena, decorator de reflexão, checks do bench, integração HTTP com estratégia fake e o servidor MCP (lista de tools + invocação in-memory). Esses testes não dependem de OpenRouter.
 
 Arena, bench e `POST /chat` em `npm run dev` usam o modelo real e precisam do `.env`.
 

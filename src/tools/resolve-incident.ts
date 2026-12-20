@@ -4,6 +4,23 @@ import { z } from "zod";
 import { IncidentNotFoundError } from "../domain/errors.js";
 import type { OpsStore } from "../store/store.js";
 
+export const RESOLVE_INCIDENT_TOOL_NAME = "resolve_incident";
+
+export const RESOLVE_INCIDENT_TOOL_DESCRIPTION =
+  "Resolve um incidente existente pelo identificador. Use quando a mitigação estiver concluída e o incidente deve fechar. Não use para criar um incidente novo nem para listar o estado do plantão.";
+
+export const resolveIncidentSchema = z.object({
+  id: z
+    .string()
+    .min(1)
+    .describe("ID do incidente (ex.: inc-1722103456789-a3f2)"),
+  summary: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Resumo opcional da resolução (o que foi feito)"),
+});
+
 export function createResolveIncidentTool(store: OpsStore) {
   return tool(
     async ({ id, summary }) => {
@@ -23,20 +40,9 @@ export function createResolveIncidentTool(store: OpsStore) {
       }
     },
     {
-      name: "resolve_incident",
-      description:
-        "Resolve um incidente existente pelo identificador. Use quando a mitigação estiver concluída e o incidente deve fechar. Não use para criar um incidente novo nem para listar o estado do plantão.",
-      schema: z.object({
-        id: z
-          .string()
-          .min(1)
-          .describe("ID do incidente (ex.: inc-1722103456789-a3f2)"),
-        summary: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("Resumo opcional da resolução (o que foi feito)"),
-      }),
+      name: RESOLVE_INCIDENT_TOOL_NAME,
+      description: RESOLVE_INCIDENT_TOOL_DESCRIPTION,
+      schema: resolveIncidentSchema,
     },
   );
 }

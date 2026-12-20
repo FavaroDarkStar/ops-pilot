@@ -21,6 +21,7 @@ Copiloto de plantão que gerencia alertas e incidentes de produção. A API é u
 npm run dev        # tsx --env-file=.env src/index.ts
 npm run arena      # tsx --env-file=.env src/arena.ts
 npm run bench      # tsx --env-file=.env src/bench.ts
+npm run mcp        # tsx --env-file=.env src/mcp/server.ts
 npm test           # node --env-file=.env --import tsx --test "src/**/*.test.ts"
 npm run typecheck  # tsc --noEmit
 ```
@@ -35,15 +36,16 @@ Alinhado à aula: uma responsabilidade por pasta.
 - `strategies/` — `react`, `plan-execute`, `reflect`
 - `agents/index.ts` — registry nome → estratégia; `reflect` aplica `withReflection`
 - `http/` — `POST /chat` (Express + zod)
+- `mcp/` — servidor MCP stdio `opspilot` (`list_alerts`, `open_incident`, `resolve_incident`)
 - `tools/` — `list-alerts`, `open-incident`, `resolve-incident`, `list-incidents`, `consultar-runbook`, `check-provider-status` + `index.ts` (`createTools`)
 - `store/` — contrato de store operacional, `SqliteOpsStore`, memória (testes/bench), seed
 - persistência SQLite no store (sem pasta `models/` Sequelize)
 - `domain/`, `trace/` — tipos/erros e formatação de trace
-- `arena.ts`, `bench.ts` — CLI; `index.ts` — sobe o servidor HTTP (`npm run dev`)
+- `arena.ts`, `bench.ts` — CLI; `index.ts` — sobe o servidor HTTP (`npm run dev`); `mcp/server.ts` — sobe o MCP (`npm run mcp`)
 
 ## Convenções
 
-- Camadas MVC: persistência (`store/`, SQLite), domínio/grafo, Controller (`http/`, `arena.ts`); nada salta camadas.
+- Camadas MVC: persistência (`store/`, SQLite), domínio/grafo, Controller (`http/`, `arena.ts`, `mcp/`); nada salta camadas.
 - Toda entrada externa é validada com zod.
 - Erros de domínio são classes; tradução HTTP só na borda.
 - Lógica nova nasce com teste (`node:test`).
@@ -60,5 +62,5 @@ speckit.specify → speckit.plan → speckit.tasks → speckit.implement
 ```
 
 <!-- SPECKIT START -->
-Plano vigente: `specs/006-check-provider-status/plan.md`.
+Plano vigente: `specs/007-mcp-ops-server/plan.md`.
 <!-- SPECKIT END -->
