@@ -63,6 +63,13 @@ export class InvalidMemoryFactError extends Error {
   }
 }
 
+export class SecretMemoryFactError extends Error {
+  constructor() {
+    super("Memory fact must not contain a secret");
+    this.name = "SecretMemoryFactError";
+  }
+}
+
 export class MemoryNotFoundError extends Error {
   readonly memoryId: string;
   readonly userId: string;

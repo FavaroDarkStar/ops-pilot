@@ -6,10 +6,12 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   InvalidMemoryFactError,
   MemoryNotFoundError,
+  SecretMemoryFactError,
 } from "../domain/errors.js";
 import type { Memory, RecallHit } from "../domain/types.js";
 
 import { dot, embed, type EmbedFn } from "./embeddings.js";
+import { looksLikeSecret } from "./secrets.js";
 
 export const RECALL_LIMIT = 3;
 export const RECALL_MIN_SCORE = 0.3;
@@ -49,6 +51,9 @@ export function normalizeFact(fact: string): string {
   const trimmed = fact.trim();
   if (trimmed.length === 0) {
     throw new InvalidMemoryFactError();
+  }
+  if (looksLikeSecret(trimmed)) {
+    throw new SecretMemoryFactError();
   }
   return trimmed;
 }

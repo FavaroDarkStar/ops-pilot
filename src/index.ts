@@ -5,6 +5,7 @@ import { createRegistry } from "./agents/index.js";
 import { ConfigError } from "./domain/errors.js";
 import { createApp, startServer } from "./http/server.js";
 import { createModel } from "./llm/factory.js";
+import { createLlmDistiller } from "./memory/learning-reflector.js";
 import { SqliteMemoryStore } from "./memory/memory-store.js";
 import { seedStore } from "./store/seed.js";
 import { SqliteConversationStore } from "./store/sqlite-conversation-store.js";
@@ -13,6 +14,7 @@ import type { OpsStore } from "./store/store.js";
 import { PlanExecuteStrategy } from "./strategies/plan-execute.js";
 import { ReactStrategy } from "./strategies/react.js";
 import { createForgetTool } from "./tools/forget.js";
+import { createForgetPreferenceTool } from "./tools/forget-preference.js";
 import { createTools } from "./tools/index.js";
 import { createRememberTool } from "./tools/remember.js";
 
@@ -53,6 +55,7 @@ export async function main(): Promise<void> {
     ...createTools(store),
     createRememberTool(memories),
     createForgetTool(memories),
+    createForgetPreferenceTool(memories),
   ];
   const registry = createRegistry({
     react: new ReactStrategy({
@@ -72,6 +75,7 @@ export async function main(): Promise<void> {
     conversations,
     memories,
     reflectionOpts: { modelFactory: createModel },
+    distill: createLlmDistiller(createModel),
   });
   const port = Number(process.env.PORT ?? 3000);
   startServer(app, port);

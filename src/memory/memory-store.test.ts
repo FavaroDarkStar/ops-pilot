@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   InvalidMemoryFactError,
   MemoryNotFoundError,
+  SecretMemoryFactError,
 } from "../domain/errors.js";
 
 import { dot, type EmbedFn } from "./embeddings.js";
@@ -173,6 +174,18 @@ test("remember rejects empty fact", async () => {
   const store = new SqliteMemoryStore(":memory:", mappedEmbed({}));
   try {
     await assert.rejects(() => store.remember("ana", "   "), InvalidMemoryFactError);
+  } finally {
+    store.close();
+  }
+});
+
+test("remember rejects a secret fact", async () => {
+  const store = new SqliteMemoryStore(":memory:", mappedEmbed({}));
+  try {
+    await assert.rejects(
+      () => store.remember("ana", "a senha do grafana e SuperSecreta123"),
+      SecretMemoryFactError,
+    );
   } finally {
     store.close();
   }

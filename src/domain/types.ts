@@ -68,6 +68,11 @@ export interface RecallHit {
   createdAt: Date;
 }
 
+export interface LearningDecision {
+  hasLearning: boolean;
+  fact: string;
+}
+
 export interface TraceEvent {
   type: TraceEventType;
   content: string;

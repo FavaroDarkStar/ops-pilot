@@ -101,7 +101,9 @@ O gabarito olha o **estado do store**, não só o texto. `miss` = rodou e errou 
 
 - `strategy` omitido → `react`
 - `reflect` omitido → `false`
-- `200` `{ answer, trace, metrics }`
+- `conversationId` e `userId` opcionais
+- com `userId`, depois da resposta o refletor destila fato durável da última mensagem e grava em segundo plano (pedido pontual e segredo não entram)
+- `200` `{ conversationId, answer, trace, metrics }` — a resposta não espera o aprendizado
 - `400` body inválido (issues do Zod)
 - `422` estratégia fora do registry
 - `504` se a execução passar de 180s
@@ -126,6 +128,10 @@ Cada fatia deixa artefatos em `specs/`:
 | `004-chat-api` | `POST /chat`, registry, timeout, testes HTTP sem rede |
 | `005-sqlite-ops-store` | `SqliteOpsStore`, seed Mercadinho, tools `list_incidents` e `consultar_runbook` |
 | `006-check-provider-status` | Tool `check_provider_status` (statuspage GitHub/Cloudflare) |
+| `007-mcp-ops-server` | Servidor MCP stdio com `list_alerts`, `open_incident`, `resolve_incident` |
+| `008-persistent-conversation` | `conversationId` e janela das 12 últimas mensagens |
+| `009-semantic-memory` | `MemoryStore` por `userId`, recall no `/chat`, tools `remember` / `forget` |
+| `010-learning-reflector` | Refletor após a resposta; tool `forget_preference` |
 
 A constitution (`specs/constitution.md` e `.specify/memory/constitution.md`) fixa: agente no centro, MVC, Zod na fronteira, erros de domínio, teste junto da lógica, sem segredo no Git, spec antes de código.
 
@@ -148,8 +154,8 @@ src/
 ├── llm/factory.ts          createModel() — OpenRouter, temperature 0
 ├── strategies/             react, plan-execute, reflect
 ├── agents/index.ts         registry nome → estratégia
-├── tools/                  list_alerts, open_incident, resolve_incident, list_incidents, consultar_runbook, check_provider_status, remember, forget
-├── memory/                 MemoryStore semântico: embeddings MiniLM, SqliteMemoryStore
+├── tools/                  list_alerts, open_incident, resolve_incident, list_incidents, consultar_runbook, check_provider_status, remember, forget, forget_preference
+├── memory/                 MemoryStore semântico + learning-reflector (fato durável após o turno)
 ├── store/                  OpsStore: SqliteOpsStore, MemoryStore, seed Mercadinho, bench-seed
 ├── domain/                 tipos e erros
 ├── trace/                  montagem do trace a partir das mensagens
@@ -231,7 +237,7 @@ Arena, bench e `POST /chat` em `npm run dev` usam o modelo real e precisam do `.
 
 ## Fora desta unidade
 
-Ainda não entram, e ficam para as unidades seguintes do material: MCP, memória episódica/semântica, orçamento de contexto, grafo de produção com roteador, observabilidade persistida, War Room e multiagentes.
+Ainda não entram, e ficam para as unidades seguintes do material: orçamento de contexto, grafo de produção com roteador, observabilidade persistida, War Room e multiagentes.
 
 ## Licença e uso
 

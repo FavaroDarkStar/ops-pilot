@@ -5,6 +5,11 @@ import test from "node:test";
 import { createRegistry, resolveStrategy } from "../agents/index.js";
 import type { ReasoningStrategy, StrategyResult } from "../domain/types.js";
 import { FakeMemoryStore } from "../memory/fake-memory-store.js";
+import {
+  waitForPendingLearning,
+  type DistillFn,
+} from "../memory/learning-reflector.js";
+import type { MemoryStore } from "../memory/memory-store.js";
 import { MemoryConversationStore } from "../store/memory-conversation-store.js";
 import type { CriticFn } from "../strategies/reflect.js";
 
@@ -49,7 +54,7 @@ function fakeStrategy(options?: {
 
 type TestChatDeps = Omit<ChatAppDeps, "conversations" | "memories"> & {
   conversations?: MemoryConversationStore;
-  memories?: FakeMemoryStore;
+  memories?: MemoryStore;
 };
 
 async function withServer(
@@ -57,7 +62,7 @@ async function withServer(
   run: (
     baseUrl: string,
     conversations: MemoryConversationStore,
-    memories: FakeMemoryStore,
+    memories: MemoryStore,
   ) => Promise<void>,
 ): Promise<void> {
   const conversations = deps.conversations ?? new MemoryConversationStore();
@@ -566,6 +571,178 @@ test("008 US4: strategy error does not persist the failed turn", async () => {
           ["assistant", "ok"],
         ],
       );
+    },
+  );
+});
+
+test("010 US1: POST /chat with userId learns durable fact after the response", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const memories = new FakeMemoryStore();
+  const distill: DistillFn = async (message) => {
+    assert.equal(message, "prefiro respostas curtas no plantao");
+    return { hasLearning: true, fact: "prefere respostas curtas no plantao" };
+  };
+  await withServer(
+    { registry: createRegistry({ react }), memories, distill },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "prefiro respostas curtas no plantao",
+        userId: "ana",
+      });
+      assert.equal(status, 200);
+      assert.equal(json.answer, "ok");
+      await waitForPendingLearning();
+      const hits = await memories.recall("ana", "respostas curtas");
+      assert.equal(hits[0]?.fact, "prefere respostas curtas no plantao");
+    },
+  );
+});
+
+test("010 US1: POST /chat without userId does not distill", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  let distilled = 0;
+  const distill: DistillFn = async () => {
+    distilled += 1;
+    return { hasLearning: true, fact: "nao deveria gravar" };
+  };
+  await withServer(
+    { registry: createRegistry({ react }), distill },
+    async (baseUrl) => {
+      const { status } = await postChat(baseUrl, {
+        message: "prefiro respostas curtas no plantao",
+      });
+      assert.equal(status, 200);
+      await waitForPendingLearning();
+      assert.equal(distilled, 0);
+    },
+  );
+});
+
+test("010 US2: POST /chat returns 200 before delayed learning writes", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const memories = new FakeMemoryStore();
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const distill: DistillFn = async () => {
+    await gate;
+    return { hasLearning: true, fact: "prefere respostas curtas no plantao" };
+  };
+  await withServer(
+    { registry: createRegistry({ react }), memories, distill },
+    async (baseUrl) => {
+      const pending = postChat(baseUrl, {
+        message: "prefiro respostas curtas no plantao",
+        userId: "ana",
+      });
+      const { status } = await pending;
+      assert.equal(status, 200);
+      assert.deepEqual(await memories.recall("ana", "respostas curtas"), []);
+      release?.();
+      await waitForPendingLearning();
+      const hits = await memories.recall("ana", "respostas curtas");
+      assert.equal(hits[0]?.fact, "prefere respostas curtas no plantao");
+    },
+  );
+});
+
+test("010 US2: learning failure after 200 keeps answer and history", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const conversations = new MemoryConversationStore();
+  const distill: DistillFn = async () => {
+    throw new Error("distill failed");
+  };
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      conversations,
+      distill,
+    },
+    async (baseUrl, conversationStore) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "prefiro respostas curtas no plantao",
+        userId: "ana",
+      });
+      assert.equal(status, 200);
+      assert.equal(json.answer, "ok");
+      await waitForPendingLearning();
+      const stored = await conversationStore.lastMessages(
+        String(json.conversationId),
+        12,
+      );
+      assert.deepEqual(
+        stored.map((message) => message.content),
+        ["prefiro respostas curtas no plantao", "ok"],
+      );
+    },
+  );
+
+  const inner = new FakeMemoryStore();
+  const memories: MemoryStore = {
+    remember: async () => {
+      throw new Error("remember failed");
+    },
+    recall: (userId, query) => inner.recall(userId, query),
+    forget: (userId, id) => inner.forget(userId, id),
+  };
+  await withServer(
+    {
+      registry: createRegistry({ react: fakeStrategy({ answer: "ok" }) }),
+      memories,
+      distill: async () => ({
+        hasLearning: true,
+        fact: "prefere respostas curtas no plantao",
+      }),
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "outra preferencia",
+        userId: "ana",
+      });
+      assert.equal(status, 200);
+      assert.equal(json.answer, "ok");
+      await waitForPendingLearning();
+      assert.deepEqual(await inner.recall("ana", "preferencia"), []);
+    },
+  );
+});
+
+test("010 US2: strategy timeout or error does not schedule learning", async () => {
+  let distilled = 0;
+  const distill: DistillFn = async () => {
+    distilled += 1;
+    return { hasLearning: true, fact: "nao deveria gravar" };
+  };
+  const slow = fakeStrategy({ delayMs: 80, answer: "tarde" });
+  await withServer(
+    {
+      registry: createRegistry({ react: slow }),
+      timeoutMs: 20,
+      distill,
+    },
+    async (baseUrl) => {
+      const timedOut = await postChat(baseUrl, {
+        message: "prefiro respostas curtas",
+        userId: "ana",
+      });
+      assert.equal(timedOut.status, 504);
+      await waitForPendingLearning();
+      assert.equal(distilled, 0);
+    },
+  );
+
+  const failing = fakeStrategy({ fail: new Error("boom") });
+  await withServer(
+    { registry: createRegistry({ react: failing }), distill },
+    async (baseUrl) => {
+      const failed = await postChat(baseUrl, {
+        message: "prefiro respostas curtas",
+        userId: "ana",
+      });
+      assert.equal(failed.status, 500);
+      await waitForPendingLearning();
+      assert.equal(distilled, 0);
     },
   );
 });

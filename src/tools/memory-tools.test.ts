@@ -40,3 +40,13 @@ test("forget tool without userId does not delete", async () => {
   const hits = await store.recall("ana", "fato");
   assert.equal(hits[0]?.id, saved.id);
 });
+
+test("remember tool refuses a secret fact and writes nothing", async () => {
+  const store = new FakeMemoryStore();
+  const remember = createRememberTool(store);
+  const refused = await runWithMemoryTurn("ana", () =>
+    remember.invoke({ fact: "a senha do grafana e SuperSecreta123" }),
+  );
+  assert.match(String(refused), /segredo|senha|secret/i);
+  assert.deepEqual(await store.recall("ana", "grafana"), []);
+});

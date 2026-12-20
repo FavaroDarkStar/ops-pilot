@@ -16,6 +16,7 @@ import {
   UnknownStrategyError,
 } from "../domain/errors.js";
 import type { ReflectionOpts } from "../strategies/reflect.js";
+import type { DistillFn } from "../memory/learning-reflector.js";
 import type { MemoryStore } from "../memory/memory-store.js";
 import type { ConversationStore } from "../store/conversation-store.js";
 
@@ -30,6 +31,7 @@ export interface ChatAppDeps {
   memories: MemoryStore;
   timeoutMs?: number;
   reflectionOpts?: ReflectionOpts;
+  distill?: DistillFn;
 }
 
 function isInvalidJsonError(error: unknown): boolean {
@@ -71,6 +73,7 @@ export function createApp(deps: ChatAppDeps): Express {
         conversations: deps.conversations,
         memories: deps.memories,
         timeoutMs,
+        distill: deps.distill,
       });
       res.status(200).json({
         conversationId: result.conversationId,

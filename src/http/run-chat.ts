@@ -6,6 +6,11 @@ import type {
   StrategyResult,
   TraceEvent,
 } from "../domain/types.js";
+import {
+  learnFromTurn,
+  scheduleLearning,
+  type DistillFn,
+} from "../memory/learning-reflector.js";
 import type { MemoryStore } from "../memory/memory-store.js";
 import { runWithMemoryTurn } from "../memory/turn-context.js";
 import type { ConversationStore } from "../store/conversation-store.js";
@@ -22,6 +27,7 @@ export interface ChatTurnInput {
   conversations: ConversationStore;
   memories: MemoryStore;
   timeoutMs: number;
+  distill?: DistillFn;
 }
 
 export interface ChatTurnResult {
@@ -73,6 +79,17 @@ export async function runChat(input: ChatTurnInput): Promise<ChatTurnResult> {
 
   await input.conversations.append(conversationId, "user", input.message);
   await input.conversations.append(conversationId, "assistant", result.answer);
+
+  if (input.userId !== undefined && input.distill !== undefined) {
+    scheduleLearning(
+      learnFromTurn({
+        userId: input.userId,
+        message: input.message,
+        memories: input.memories,
+        distill: input.distill,
+      }),
+    );
+  }
 
   return {
     conversationId,
