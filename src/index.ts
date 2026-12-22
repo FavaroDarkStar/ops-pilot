@@ -13,6 +13,7 @@ import { seedStore } from "./store/seed.js";
 import { SqliteConversationStore } from "./store/sqlite-conversation-store.js";
 import { SqliteOpsStore } from "./store/sqlite-ops-store.js";
 import { SqliteConversationSummaryStore } from "./store/sqlite-summary-store.js";
+import { SqliteRequestStore } from "./store/sqlite-request-store.js";
 import type { OpsStore } from "./store/store.js";
 import { PlanExecuteStrategy } from "./strategies/plan-execute.js";
 import { ReactStrategy } from "./strategies/react.js";
@@ -59,6 +60,7 @@ export async function main(): Promise<void> {
   const conversations = new SqliteConversationStore(opspilotDbPath());
   const summaries = new SqliteConversationSummaryStore(opspilotDbPath());
   const memories = new SqliteMemoryStore(opspilotDbPath());
+  const requests = new SqliteRequestStore(opspilotDbPath());
   const tools = [
     ...createTools(store),
     createRememberTool(memories),
@@ -84,6 +86,7 @@ export async function main(): Promise<void> {
     summaries,
     summarize: createLlmSummarizer(createModel),
     memories,
+    requests,
     reflectionOpts: { modelFactory: createModel },
     distill: createLlmDistiller(createModel),
     router: createLlmRouter(createModel),

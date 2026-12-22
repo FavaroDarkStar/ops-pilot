@@ -138,3 +138,86 @@ export interface ReasoningStrategy {
   readonly name: string;
   run(input: string): Promise<StrategyResult>;
 }
+
+export interface RequestRecord {
+  requestId: string;
+  conversationId: string | null;
+  status: number;
+  createdAt: Date;
+  metrics: ChatMetrics | null;
+}
+
+export interface TraceEventRecord {
+  requestId: string;
+  seq: number;
+  node: GraphNode;
+  payload: TraceEvent;
+}
+
+export interface RequestLookup {
+  requestId: string;
+  conversationId: string | null;
+  status: number;
+  createdAt: string;
+  metrics: ChatMetrics | null;
+  trace: TraceEvent[];
+}
+
+export type ObsLogLevel = "info" | "error";
+
+export type ObsLogEventName =
+  | "chat.start"
+  | "chat.trace"
+  | "chat.finish"
+  | "chat.persist_error";
+
+export interface ObsLogEvent {
+  ts: string;
+  level: ObsLogLevel;
+  event: ObsLogEventName;
+  requestId: string;
+  type?: TraceEventType;
+  node?: GraphNode;
+  status?: number;
+  conversationId?: string;
+  llmCalls?: number;
+  latencyMs?: number;
+  promptTokens?: number;
+}
+
+export interface StatsFact {
+  status: number;
+  createdAt: Date;
+  metrics: ChatMetrics | null;
+  route: ProductionRoute | null;
+}
+
+export interface LatencyPercentiles {
+  p50: number;
+  p95: number;
+}
+
+export interface StatsGroup {
+  total: number;
+  errors: number;
+  tokens: number;
+  cost: number;
+  latencyMs: LatencyPercentiles;
+}
+
+export interface BillableTurn {
+  modelUsed: string | null;
+  promptTokens: number;
+  cost: number;
+}
+
+export interface RequestStats {
+  since: string;
+  total: number;
+  errors: number;
+  tokens: number;
+  cost: number;
+  latencyMs: LatencyPercentiles;
+  byRoute: Record<string, StatsGroup>;
+  byModel: Record<string, StatsGroup>;
+}

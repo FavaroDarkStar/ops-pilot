@@ -14,7 +14,9 @@ Um plantonista pergunta, em linguagem natural, o que está acontecendo na opera�
 |-------|----------------|-----|
 | Arena | `npm run arena` | Comparar estratégias no mesmo pedido, com trace e métricas |
 | Bench | `npm run bench` | Bateria fixa C1/C2/C3; acerto conferido no **estado do store** |
-| API | `POST /chat` | Cliente HTTP envia `message` (`conversationId` e `userId` opcionais) e recebe `{ conversationId, answer, trace, metrics }` |
+| API | `POST /chat` | Cliente HTTP envia `message` (`conversationId` e `userId` opcionais) e recebe `{ requestId, conversationId, answer, trace, metrics }`; o mesmo `requestId` vem no cabeçalho `x-request-id` |
+| API | `GET /requests/:id` | Recupera o registro persistido do pedido (status, métricas) e o `trace` ordenado |
+| API | `GET /stats?since=24h` | Agrega pedidos da janela: total, erros, tokens, custo (`:free` ou `/free` = 0), p50/p95, por rota e modelo |
 | MCP | `npm run mcp` | Cliente MCP stdio lista alertas, abre e resolve incidentes |
 
 Seed de produção (Mercadinho): 5 serviços (`checkout`, `payments`, `auth`, `catalog`, `inventory`), 6 alertas (3 `firing`, 3 `resolved`) e runbooks de `checkout`, `payments` e `auth`. Persistência: SQLite em `OPSPILOT_DB` (default `./data/opspilot.db`; `data/` ignorado pelo Git). O contrato `OpsStore` também tem `MemoryStore` para testes e para o bench, que carrega `src/store/bench-seed.json` para C1–C3 reproduzíveis.
@@ -40,6 +42,8 @@ O trace é a trilha tipada da decisão:
 No `POST /chat`, todo evento leva `node` (`context`, `router`, `react`, `plan-and-execute`, `reflect` ou `response`). Se a reserva atender, o trace inclui `fallback`.
 
 Eventos `action` carregam a tool e os argumentos. Métricas: `llmCalls`, `latencyMs` e `modelUsed`. Sem isso, uma resposta “bonita” pode esconder que o agente alterou o estado errado. Falha total dos modelos devolve `503`.
+
+Cada `POST /chat` ganha um `requestId` gerado pelo servidor. O pedido fica em SQLite (`requests` com métricas, `trace_events` com `node` e payload). `src/obs/logger.ts` emite uma linha JSON por evento, só com metadados. `GET /requests/:id` devolve o registro e o trace ordenado. `GET /stats?since=24h` agrega a janela (`since` omitido = `24h`): `total`, `errors`, `tokens`, `cost` (`:free` = 0, senão `promptTokens`), `latencyMs.p50`/`p95` e os recortes `byRoute` e `byModel`.
 
 ### ReAct (Reason + Act)
 
@@ -106,7 +110,9 @@ O gabarito olha o **estado do store**, não só o texto. `miss` = rodou e errou 
 - `reflect` omitido → `false`
 - `conversationId` e `userId` opcionais
 - com `userId`, depois da resposta o refletor destila fato durável da última mensagem e grava em segundo plano (pedido pontual e segredo não entram)
-- `200` `{ conversationId, answer, trace, metrics }` — a resposta não espera o aprendizado
+- `200` `{ requestId, conversationId, answer, trace, metrics }` — a resposta não espera o aprendizado; `requestId` também vai no cabeçalho `x-request-id`
+- `GET /requests/:id` devolve o registro persistido e o `trace` ordenado; id inexistente → `404`
+- `GET /stats?since=24h` devolve o agregado da janela; `since` inválido → `400`; a consulta só lê, sem gravar request
 - `metrics` inclui `promptTokens` (usage real somado do turno) e `contextBreakdown` estimado por pedido, histórico e memórias
 - o prompt leva as 8 mensagens recentes por extenso; o que sai dessa janela vira resumo em lote de 8, persistido em `conversation_summaries` e reaparece no contexto com o evento `summarize`
 - `buildContext` monta o prompt de todas as estratégias com teto por seção (`CONTEXT_BUDGET_SUMMARY=200`, `CONTEXT_BUDGET_WINDOW=1200`, `CONTEXT_BUDGET_MEMORIES=300`); system e o pedido atual não são cortados
@@ -142,6 +148,10 @@ Cada fatia deixa artefatos em `specs/`:
 | `011-context-token-metrics` | `promptTokens` real e `contextBreakdown` estimado no `/chat` |
 | `012-history-summarization` | Janela recente de 8, resumo em lote e evento `summarize` |
 | `013-context-section-budget` | Montador de prompt com teto por seção (`CONTEXT_BUDGET_*`) |
+| `014-unified-production-graph` | Grafo de produção, roteador e `node` no trace |
+| `015-model-resilience` | Retry no principal, modelo de reserva, `fallback` e `503` |
+| `016-persisted-trace-logs` | `requestId`, SQLite `requests` / `trace_events`, logs JSON e `GET /requests/:id` |
+| `017-request-stats` | `GET /stats?since=24h` com total, erros, tokens, custo `:free=0`, p50/p95, por rota e modelo |
 
 A constitution (`specs/constitution.md` e `.specify/memory/constitution.md`) fixa: agente no centro, MVC, Zod na fronteira, erros de domínio, teste junto da lógica, sem segredo no Git, spec antes de código.
 
@@ -156,7 +166,7 @@ HTTP (src/http) ─┐
 Arena / Bench  ──┼→ registry / estratégia → tools → store
                  │         ↑
                  │    llm/models (OpenRouter, retry + fallback)
-                 └→ trace + metrics
+                 └→ trace + metrics → requests / trace_events + logs JSON
 ```
 
 ```text
@@ -171,10 +181,12 @@ src/
 ├── agents/index.ts         registry nome → estratégia
 ├── tools/                  list_alerts, open_incident, resolve_incident, list_incidents, consultar_runbook, check_provider_status, remember, forget, forget_preference
 ├── memory/                 MemoryStore semântico + learning-reflector (fato durável após o turno)
-├── store/                  OpsStore: SqliteOpsStore, MemoryStore, seed Mercadinho, bench-seed
+├── store/                  OpsStore, conversas, resumos, RequestStore (`requests` / `trace_events`)
 ├── domain/                 tipos e erros
 ├── trace/                  montagem do trace a partir das mensagens
-├── http/                   Express, schema Zod, POST /chat
+├── obs/logger.ts           uma linha JSON por evento, só metadados
+├── obs/stats.ts            agregação pura de GET /stats
+├── http/                   Express, schema Zod, POST /chat, GET /requests/:id, GET /stats
 ├── mcp/server.ts           servidor MCP stdio (`npm run mcp`)
 ├── arena.ts                CLI de comparação
 ├── bench.ts                C1/C2/C3
@@ -238,8 +250,10 @@ npm run mcp
 Em outro terminal (PowerShell):
 
 ```powershell
-curl.exe -s -X POST http://localhost:3000/chat -H "Content-Type: application/json" -d "{\"message\":\"liste alertas ativos\"}"
+curl.exe -s -D - -X POST http://localhost:3000/chat -H "Content-Type: application/json" -d "{\"message\":\"liste alertas ativos\"}"
 curl.exe -s -X POST http://localhost:3000/chat -H "Content-Type: application/json" -d "{\"message\":\"liste alertas ativos\",\"strategy\":\"plan-and-execute\",\"reflect\":true}"
+curl.exe -s http://localhost:3000/requests/<requestId>
+curl.exe -s "http://localhost:3000/stats?since=24h"
 ```
 
 Porta padrão: `3000` (ou `PORT`). Timeout da API: 180 segundos.
@@ -252,7 +266,7 @@ Arena, bench e `POST /chat` em `npm run dev` usam o modelo real e precisam do `.
 
 ## Fora desta unidade
 
-Ainda não entram, e ficam para as unidades seguintes do material: observabilidade persistida, War Room e multiagentes.
+Ainda não entram, e ficam para as unidades seguintes do material: War Room e multiagentes.
 
 ## Licença e uso
 

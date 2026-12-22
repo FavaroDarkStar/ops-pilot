@@ -95,3 +95,20 @@ export class ModelUnavailableError extends Error {
     this.name = "ModelUnavailableError";
   }
 }
+
+export class RequestNotFoundError extends Error {
+  readonly requestId: string;
+
+  constructor(requestId: string) {
+    super(`Request not found: ${requestId}`);
+    this.name = "RequestNotFoundError";
+    this.requestId = requestId;
+  }
+}
+
+export class IncompleteTraceEventError extends Error {
+  constructor(message = "Trace event is missing a valid node") {
+    super(message);
+    this.name = "IncompleteTraceEventError";
+  }
+}

@@ -14,10 +14,14 @@ import { buildContext } from "../context/context-builder.js";
 import { estimateTokens } from "../context/tokens.js";
 import type { SummarizeFn, SummarizeInput } from "../context/summarizer.js";
 import type {
+  ChatMetrics,
   Memory,
+  ProductionRoute,
   ReasoningStrategy,
   RecallHit,
+  RequestRecord,
   StrategyResult,
+  TraceEvent,
 } from "../domain/types.js";
 import { FakeMemoryStore } from "../memory/fake-memory-store.js";
 import {
@@ -25,8 +29,11 @@ import {
   type DistillFn,
 } from "../memory/learning-reflector.js";
 import type { MemoryStore } from "../memory/memory-store.js";
+import { setLogWriter } from "../obs/logger.js";
 import { MemoryConversationStore } from "../store/memory-conversation-store.js";
 import { MemoryConversationSummaryStore } from "../store/memory-summary-store.js";
+import { MemoryRequestStore } from "../store/memory-request-store.js";
+import type { RequestStore } from "../store/request-store.js";
 import type { CriticFn } from "../strategies/reflect.js";
 
 import { composeContextSources } from "./compose-input.js";
@@ -131,13 +138,14 @@ async function seedMessages(
 
 type TestChatDeps = Omit<
   ChatAppDeps,
-  "conversations" | "memories" | "summaries" | "summarize"
+  "conversations" | "memories" | "summaries" | "summarize" | "requests"
 > & {
   conversations?: MemoryConversationStore;
   memories?: MemoryStore;
   summaries?: MemoryConversationSummaryStore;
   summarize?: SummarizeFn;
   router?: RouterFn;
+  requests?: RequestStore;
 };
 
 const defaultTestRouter: RouterFn = async () => ({
@@ -152,6 +160,7 @@ async function withServer(
     conversations: MemoryConversationStore,
     memories: MemoryStore,
     summaries: MemoryConversationSummaryStore,
+    requests: RequestStore,
   ) => Promise<void>,
 ): Promise<void> {
   const conversations = deps.conversations ?? new MemoryConversationStore();
@@ -159,6 +168,7 @@ async function withServer(
   const summaries = deps.summaries ?? new MemoryConversationSummaryStore();
   const summarize = deps.summarize ?? fakeSummarizer().summarize;
   const router = deps.router ?? defaultTestRouter;
+  const requests = deps.requests ?? new MemoryRequestStore();
   const app = createApp({
     ...deps,
     conversations,
@@ -166,6 +176,7 @@ async function withServer(
     summaries,
     summarize,
     router,
+    requests,
   });
   const server = app.listen(0);
   await new Promise<void>((resolve, reject) => {
@@ -179,6 +190,7 @@ async function withServer(
       conversations,
       memories,
       summaries,
+      requests,
     );
   } finally {
     await new Promise<void>((resolve, reject) => {
@@ -190,15 +202,99 @@ async function withServer(
 async function postChat(
   baseUrl: string,
   body: unknown,
-  init?: { raw?: string; contentType?: string },
-): Promise<{ status: number; json: Record<string, unknown> }> {
+  init?: { raw?: string; contentType?: string; requestIdHeader?: string },
+): Promise<{
+  status: number;
+  json: Record<string, unknown>;
+  requestIdHeader: string | null;
+}> {
+  const headers: Record<string, string> = {
+    "content-type": init?.contentType ?? "application/json",
+  };
+  if (init?.requestIdHeader !== undefined) {
+    headers["x-request-id"] = init.requestIdHeader;
+  }
   const response = await fetch(`${baseUrl}/chat`, {
     method: "POST",
-    headers: { "content-type": init?.contentType ?? "application/json" },
+    headers,
     body: init?.raw ?? JSON.stringify(body),
   });
   const json = (await response.json()) as Record<string, unknown>;
+  return {
+    status: response.status,
+    json,
+    requestIdHeader: response.headers.get("x-request-id"),
+  };
+}
+
+async function getRequest(
+  baseUrl: string,
+  id: string,
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  const response = await fetch(`${baseUrl}/requests/${id}`);
+  const json = (await response.json()) as Record<string, unknown>;
   return { status: response.status, json };
+}
+
+async function getStats(
+  baseUrl: string,
+  since?: string,
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  const query = since === undefined ? "" : `?since=${encodeURIComponent(since)}`;
+  const response = await fetch(`${baseUrl}/stats${query}`);
+  const json = (await response.json()) as Record<string, unknown>;
+  return { status: response.status, json };
+}
+
+const STATS_NOW = Date.parse("2026-12-22T21:00:00.000Z");
+const HOUR_MS = 3_600_000;
+
+function statsMetrics(partial: Partial<ChatMetrics> = {}): ChatMetrics {
+  return {
+    llmCalls: 1,
+    latencyMs: 10,
+    historyMessages: 0,
+    promptTokens: 40,
+    modelUsed: "openai/gpt-4o-mini",
+    contextBreakdown: { currentMessage: 1, history: 0, memories: 0 },
+    ...partial,
+  };
+}
+
+function routeTrace(route: ProductionRoute): TraceEvent[] {
+  return [
+    {
+      type: "route",
+      content: `${route} — teste`,
+      node: "router",
+      route,
+      reason: "teste",
+      override: false,
+    },
+  ];
+}
+
+async function saveStatsRequest(
+  store: RequestStore,
+  input: {
+    requestId: string;
+    status: number;
+    createdAt: number;
+    metrics: ChatMetrics | null;
+    route: ProductionRoute | null;
+  },
+): Promise<void> {
+  const record: RequestRecord = {
+    requestId: input.requestId,
+    conversationId: null,
+    status: input.status,
+    createdAt: new Date(input.createdAt),
+    metrics: input.metrics,
+  };
+  await store.save(
+    record,
+    input.route === null ? [] : routeTrace(input.route),
+  );
 }
 
 function metricsOf(json: Record<string, unknown>): {
@@ -2026,6 +2122,599 @@ test("015 US4: timeout stays 504 and invalid body stays 400", async () => {
       assert.equal(timedOut.status, 504);
       const invalid = await postChat(baseUrl, { message: "" });
       assert.equal(invalid.status, 400);
+    },
+  );
+});
+
+test("016 US1: POST /chat 200 returns the same requestId in body and x-request-id", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const { status, json, requestIdHeader } = await postChat(baseUrl, {
+      message: "liste alertas ativos",
+    });
+    assert.equal(status, 200);
+    assert.equal(typeof json.requestId, "string");
+    assert.ok(String(json.requestId).length > 0);
+    assert.equal(json.requestId, requestIdHeader);
+    assert.equal(typeof json.conversationId, "string");
+    assert.ok(Array.isArray(json.trace));
+    assert.equal(typeof json.answer, "string");
+  });
+});
+
+test("016 US1: two POST /chat calls return distinct requestId values", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const first = await postChat(baseUrl, { message: "um" });
+    const second = await postChat(baseUrl, { message: "dois" });
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    assert.notEqual(first.json.requestId, second.json.requestId);
+  });
+});
+
+test("016 US1: POST /chat errors include requestId in body and header", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer(
+    { registry: createRegistry({ react }), timeoutMs: 20 },
+    async (baseUrl) => {
+      const invalid = await postChat(baseUrl, { message: "" });
+      assert.equal(invalid.status, 400);
+      assert.equal(invalid.json.requestId, invalid.requestIdHeader);
+
+      const missing = await postChat(baseUrl, {
+        message: "oi",
+        conversationId: "conv-missing",
+      });
+      assert.equal(missing.status, 404);
+      assert.equal(missing.json.requestId, missing.requestIdHeader);
+
+      const unknown = await postChat(baseUrl, {
+        message: "oi",
+        strategy: "nao-existe",
+      });
+      assert.equal(unknown.status, 422);
+      assert.equal(unknown.json.requestId, unknown.requestIdHeader);
+    },
+  );
+
+  const slow = fakeStrategy({ delayMs: 80 });
+  await withServer(
+    { registry: createRegistry({ react: slow }), timeoutMs: 20 },
+    async (baseUrl) => {
+      const timedOut = await postChat(baseUrl, { message: "oi" });
+      assert.equal(timedOut.status, 504);
+      assert.equal(timedOut.json.requestId, timedOut.requestIdHeader);
+    },
+  );
+
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      graph: {
+        async run() {
+          throw new ModelUnavailableError();
+        },
+      },
+    },
+    async (baseUrl) => {
+      const unavailable = await postChat(baseUrl, { message: "oi" });
+      assert.equal(unavailable.status, 503);
+      assert.equal(unavailable.json.requestId, unavailable.requestIdHeader);
+    },
+  );
+});
+
+test("016 US1: POST /chat ignores inbound x-request-id", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const inbound = "client-supplied-id";
+    const { status, json, requestIdHeader } = await postChat(
+      baseUrl,
+      { message: "oi" },
+      { requestIdHeader: inbound },
+    );
+    assert.equal(status, 200);
+    assert.notEqual(json.requestId, inbound);
+    assert.equal(json.requestId, requestIdHeader);
+  });
+});
+
+test("016 US1: invalid JSON still returns requestId", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const { status, json, requestIdHeader } = await postChat(
+      baseUrl,
+      {},
+      { raw: "{", contentType: "application/json" },
+    );
+    assert.equal(status, 400);
+    assert.equal(json.requestId, requestIdHeader);
+    assert.equal(typeof json.requestId, "string");
+  });
+});
+
+test("016 US2: successful POST /chat persists metrics and ordered trace", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const requests = new MemoryRequestStore();
+  await withServer(
+    { registry: createRegistry({ react }), requests },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "liste alertas ativos",
+      });
+      assert.equal(status, 200);
+      const saved = await requests.get(String(json.requestId));
+      assert.ok(saved);
+      assert.equal(saved?.status, 200);
+      assert.deepEqual(saved?.metrics, json.metrics);
+      assert.deepEqual(saved?.trace, json.trace);
+      assert.ok(saved?.trace.every((event) => event.node !== undefined));
+      assert.equal(saved?.trace[0]?.type, "route");
+    },
+  );
+});
+
+test("016 US2: failed POST /chat persists status and empty trace", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const requests = new MemoryRequestStore();
+  await withServer(
+    { registry: createRegistry({ react }), requests },
+    async (baseUrl) => {
+      const invalid = await postChat(baseUrl, { message: "" });
+      assert.equal(invalid.status, 400);
+      const savedInvalid = await requests.get(String(invalid.json.requestId));
+      assert.equal(savedInvalid?.status, 400);
+      assert.deepEqual(savedInvalid?.trace, []);
+      assert.equal(savedInvalid?.metrics, null);
+    },
+  );
+
+  const unavailableRequests = new MemoryRequestStore();
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      requests: unavailableRequests,
+      graph: {
+        async run() {
+          throw new ModelUnavailableError();
+        },
+      },
+    },
+    async (baseUrl) => {
+      const unavailable = await postChat(baseUrl, { message: "oi" });
+      assert.equal(unavailable.status, 503);
+      const saved = await unavailableRequests.get(
+        String(unavailable.json.requestId),
+      );
+      assert.equal(saved?.status, 503);
+      assert.deepEqual(saved?.trace, []);
+    },
+  );
+});
+
+test("016 US2: save failure after a completed turn returns 500 with requestId", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const requests: RequestStore = {
+    async save() {
+      throw new Error("disk full");
+    },
+    async get() {
+      return null;
+    },
+    async listSince() {
+      return [];
+    },
+  };
+  await withServer(
+    { registry: createRegistry({ react }), requests },
+    async (baseUrl) => {
+      const { status, json, requestIdHeader } = await postChat(baseUrl, {
+        message: "oi",
+      });
+      assert.equal(status, 500);
+      assert.equal(json.requestId, requestIdHeader);
+      assert.equal("answer" in json, false);
+    },
+  );
+});
+
+test("016 US3: GET /requests/:id returns record metrics and ordered trace", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const chat = await postChat(baseUrl, { message: "liste alertas ativos" });
+    assert.equal(chat.status, 200);
+    const lookup = await getRequest(baseUrl, String(chat.json.requestId));
+    assert.equal(lookup.status, 200);
+    assert.equal(lookup.json.requestId, chat.json.requestId);
+    assert.equal(lookup.json.conversationId, chat.json.conversationId);
+    assert.equal(lookup.json.status, 200);
+    assert.equal(typeof lookup.json.createdAt, "string");
+    assert.deepEqual(lookup.json.metrics, chat.json.metrics);
+    assert.deepEqual(lookup.json.trace, chat.json.trace);
+  });
+});
+
+test("016 US3: GET /requests/:id unknown id returns 404", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const lookup = await getRequest(baseUrl, "missing-request-id");
+    assert.equal(lookup.status, 404);
+    assert.equal(lookup.json.error, "request_not_found");
+    assert.equal(lookup.json.requestId, "missing-request-id");
+  });
+});
+
+test("016 US3: GET /requests/:id blank id returns 400", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const lookup = await getRequest(baseUrl, "%20");
+    assert.equal(lookup.status, 400);
+    assert.equal(lookup.json.error, "validation_error");
+  });
+});
+
+test("016 US3: GET /requests/:id returns persisted failed chat", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const invalid = await postChat(baseUrl, { message: "" });
+    const lookup = await getRequest(baseUrl, String(invalid.json.requestId));
+    assert.equal(lookup.status, 200);
+    assert.equal(lookup.json.status, 400);
+    assert.equal(lookup.json.metrics, null);
+    assert.deepEqual(lookup.json.trace, []);
+  });
+});
+
+test("016 US4: POST /chat emits chat.trace JSON lines without payload", async () => {
+  const react = fakeStrategy({ answer: "resposta-secreta" });
+  const lines: string[] = [];
+  setLogWriter((line) => {
+    lines.push(line);
+  });
+  try {
+    await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+      const message = "mensagem-do-plantao-xyz";
+      const { status, json } = await postChat(baseUrl, { message });
+      assert.equal(status, 200);
+      const parsed = lines
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const trace = json.trace as Array<{ type: string; node: string }>;
+      const traceLogs = parsed.filter((event) => event.event === "chat.trace");
+      assert.ok(traceLogs.length >= trace.length);
+      for (const event of traceLogs) {
+        assert.equal(event.requestId, json.requestId);
+        assert.equal(typeof event.type, "string");
+        assert.equal(typeof event.node, "string");
+      }
+      const joined = lines.join("");
+      assert.equal(joined.includes(message), false);
+      assert.equal(joined.includes("resposta-secreta"), false);
+      assert.equal(joined.includes("obs:"), false);
+    });
+  } finally {
+    setLogWriter(null);
+  }
+});
+
+test("016 US4: logger write failure does not change a successful 200", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  setLogWriter(() => {
+    throw new Error("stdout closed");
+  });
+  try {
+    await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, { message: "oi" });
+      assert.equal(status, 200);
+      assert.equal(json.answer, "ok");
+    });
+  } finally {
+    setLogWriter(null);
+  }
+});
+
+test("017 US1: GET /stats?since=24h returns total 3 and errors 1", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const requests = new MemoryRequestStore();
+  await saveStatsRequest(requests, {
+    requestId: "a",
+    status: 200,
+    createdAt: STATS_NOW - HOUR_MS,
+    metrics: statsMetrics(),
+    route: "react",
+  });
+  await saveStatsRequest(requests, {
+    requestId: "b",
+    status: 200,
+    createdAt: STATS_NOW - 2 * HOUR_MS,
+    metrics: statsMetrics(),
+    route: "react",
+  });
+  await saveStatsRequest(requests, {
+    requestId: "c",
+    status: 400,
+    createdAt: STATS_NOW - 3 * HOUR_MS,
+    metrics: null,
+    route: null,
+  });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      requests,
+      now: () => STATS_NOW,
+    },
+    async (baseUrl) => {
+      const { status, json } = await getStats(baseUrl, "24h");
+      assert.equal(status, 200);
+      assert.equal(json.since, "24h");
+      assert.equal(json.total, 3);
+      assert.equal(json.errors, 1);
+    },
+  );
+});
+
+test("017 US1: GET /stats excludes a request older than 24 hours", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const requests = new MemoryRequestStore();
+  await saveStatsRequest(requests, {
+    requestId: "recent",
+    status: 200,
+    createdAt: STATS_NOW - HOUR_MS,
+    metrics: statsMetrics(),
+    route: "react",
+  });
+  await saveStatsRequest(requests, {
+    requestId: "old",
+    status: 500,
+    createdAt: STATS_NOW - 25 * HOUR_MS,
+    metrics: statsMetrics(),
+    route: "react",
+  });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      requests,
+      now: () => STATS_NOW,
+    },
+    async (baseUrl) => {
+      const { status, json } = await getStats(baseUrl, "24h");
+      assert.equal(status, 200);
+      assert.equal(json.total, 1);
+      assert.equal(json.errors, 0);
+    },
+  );
+});
+
+test("017 US1: GET /stats empty window returns zeros", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      now: () => STATS_NOW,
+    },
+    async (baseUrl) => {
+      const { status, json } = await getStats(baseUrl, "24h");
+      assert.equal(status, 200);
+      assert.equal(json.total, 0);
+      assert.equal(json.errors, 0);
+      assert.equal(json.tokens, 0);
+      assert.equal(json.cost, 0);
+      assert.deepEqual(json.latencyMs, { p50: 0, p95: 0 });
+      assert.deepEqual(json.byRoute, {});
+      assert.deepEqual(json.byModel, {});
+    },
+  );
+});
+
+test("017 US1: request at the window start is included", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const requests = new MemoryRequestStore();
+  await saveStatsRequest(requests, {
+    requestId: "bound",
+    status: 200,
+    createdAt: STATS_NOW - 24 * HOUR_MS,
+    metrics: statsMetrics(),
+    route: "react",
+  });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      requests,
+      now: () => STATS_NOW,
+    },
+    async (baseUrl) => {
+      const { status, json } = await getStats(baseUrl, "24h");
+      assert.equal(status, 200);
+      assert.equal(json.total, 1);
+    },
+  );
+});
+
+test("017 US2: GET /stats returns tokens, cost and latency percentiles", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const requests = new MemoryRequestStore();
+  const latencies = [10, 20, 30, 40, 100];
+  const tokens = [100, 50, 80, 10, 10];
+  for (const [index, latencyMs] of latencies.entries()) {
+    await saveStatsRequest(requests, {
+      requestId: `lat-${index}`,
+      status: 200,
+      createdAt: STATS_NOW - HOUR_MS,
+      metrics: statsMetrics({
+        latencyMs,
+        promptTokens: tokens[index] ?? 0,
+        modelUsed: index === 2 ? "meta/llama:free" : "openai/gpt-4o-mini",
+      }),
+      route: "react",
+    });
+  }
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      requests,
+      now: () => STATS_NOW,
+    },
+    async (baseUrl) => {
+      const { status, json } = await getStats(baseUrl, "24h");
+      assert.equal(status, 200);
+      assert.equal(json.tokens, 250);
+      assert.equal(json.cost, 170);
+      assert.deepEqual(json.latencyMs, { p50: 30, p95: 100 });
+    },
+  );
+});
+
+test("017 US3: GET /stats byRoute and byModel totals sum to total", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const requests = new MemoryRequestStore();
+  await saveStatsRequest(requests, {
+    requestId: "r1",
+    status: 200,
+    createdAt: STATS_NOW - HOUR_MS,
+    metrics: statsMetrics({
+      modelUsed: "openai/gpt-4o-mini",
+      promptTokens: 100,
+    }),
+    route: "react",
+  });
+  await saveStatsRequest(requests, {
+    requestId: "r2",
+    status: 200,
+    createdAt: STATS_NOW - HOUR_MS,
+    metrics: statsMetrics({
+      modelUsed: "meta/llama:free",
+      promptTokens: 80,
+    }),
+    route: "react",
+  });
+  await saveStatsRequest(requests, {
+    requestId: "p1",
+    status: 200,
+    createdAt: STATS_NOW - HOUR_MS,
+    metrics: statsMetrics({
+      modelUsed: "openai/gpt-4o-mini",
+      promptTokens: 20,
+    }),
+    route: "plan-and-execute",
+  });
+  await saveStatsRequest(requests, {
+    requestId: "err",
+    status: 503,
+    createdAt: STATS_NOW - HOUR_MS,
+    metrics: null,
+    route: null,
+  });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      requests,
+      now: () => STATS_NOW,
+    },
+    async (baseUrl) => {
+      const { status, json } = await getStats(baseUrl, "24h");
+      assert.equal(status, 200);
+      assert.equal(json.total, 4);
+      const byRoute = json.byRoute as Record<string, { total: number }>;
+      const byModel = json.byModel as Record<
+        string,
+        { total: number; tokens: number; cost: number }
+      >;
+      assert.equal(byRoute.react?.total, 2);
+      assert.equal(byRoute["plan-and-execute"]?.total, 1);
+      assert.equal(byRoute.unknown?.total, 1);
+      assert.equal(byModel["openai/gpt-4o-mini"]?.total, 2);
+      assert.equal(byModel["meta/llama:free"]?.tokens, 80);
+      assert.equal(byModel["meta/llama:free"]?.cost, 0);
+      assert.equal(byModel.unknown?.total, 1);
+      const routeSum = Object.values(byRoute).reduce(
+        (sum, group) => sum + group.total,
+        0,
+      );
+      const modelSum = Object.values(byModel).reduce(
+        (sum, group) => sum + group.total,
+        0,
+      );
+      assert.equal(routeSum, json.total);
+      assert.equal(modelSum, json.total);
+    },
+  );
+});
+
+test("017 US4: GET /stats?since=ontem returns 400", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const { status, json } = await getStats(baseUrl, "ontem");
+    assert.equal(status, 400);
+    assert.equal(json.error, "validation_error");
+    assert.equal("total" in json, false);
+  });
+});
+
+test("017 US4: omitted since equals 24h", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const requests = new MemoryRequestStore();
+  await saveStatsRequest(requests, {
+    requestId: "recent",
+    status: 200,
+    createdAt: STATS_NOW - HOUR_MS,
+    metrics: statsMetrics(),
+    route: "react",
+  });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      requests,
+      now: () => STATS_NOW,
+    },
+    async (baseUrl) => {
+      const omitted = await getStats(baseUrl);
+      const explicit = await getStats(baseUrl, "24h");
+      assert.equal(omitted.status, 200);
+      assert.equal(omitted.json.since, "24h");
+      assert.equal(omitted.json.total, explicit.json.total);
+      assert.equal(omitted.json.errors, explicit.json.errors);
+    },
+  );
+});
+
+test("017 US4: since=0h, since=24 and empty since return 400", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    for (const since of ["0h", "24", ""]) {
+      const { status, json } = await getStats(baseUrl, since);
+      assert.equal(status, 400);
+      assert.equal(json.error, "validation_error");
+    }
+  });
+});
+
+test("017 US5: GET /stats does not persist a new request", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const requests = new MemoryRequestStore();
+  await saveStatsRequest(requests, {
+    requestId: "only",
+    status: 200,
+    createdAt: STATS_NOW - HOUR_MS,
+    metrics: statsMetrics(),
+    route: "react",
+  });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      requests,
+      now: () => STATS_NOW,
+    },
+    async (baseUrl) => {
+      const first = await getStats(baseUrl, "24h");
+      const second = await getStats(baseUrl, "24h");
+      assert.equal(first.status, 200);
+      assert.equal(second.status, 200);
+      assert.equal(first.json.total, 1);
+      assert.equal(second.json.total, 1);
+      const listed = await requests.listSince(0);
+      assert.equal(listed.length, 1);
     },
   );
 });

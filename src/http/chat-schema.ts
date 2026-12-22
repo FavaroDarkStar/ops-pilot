@@ -17,3 +17,16 @@ export const chatRequestSchema = z.object({
 });
 
 export type ChatRequest = z.infer<typeof chatRequestSchema>;
+
+export const requestIdParamSchema = z.object({
+  id: z
+    .string()
+    .refine((value) => value.trim().length > 0),
+});
+
+export const statsQuerySchema = z.object({
+  since: z
+    .string()
+    .regex(/^[1-9][0-9]*[hd]$/)
+    .optional(),
+});
