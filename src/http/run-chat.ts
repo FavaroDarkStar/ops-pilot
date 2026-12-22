@@ -6,12 +6,13 @@ import {
 } from "../context/prune.js";
 import { parseSummaryOutput, type SummarizeFn } from "../context/summarizer.js";
 import { estimateTokens } from "../context/tokens.js";
+import type { ProductionGraph } from "../agents/production-graph.js";
 import { ChatTimeoutError } from "../domain/errors.js";
 import type {
   ChatMetrics,
   ConversationMessage,
   ConversationSummary,
-  ReasoningStrategy,
+  ProductionRoute,
   StrategyResult,
   TraceEvent,
 } from "../domain/types.js";
@@ -31,7 +32,9 @@ export interface ChatTurnInput {
   message: string;
   conversationId?: string;
   userId?: string;
-  strategy: ReasoningStrategy;
+  strategy?: ProductionRoute;
+  reflect?: boolean;
+  graph: ProductionGraph;
   conversations: ConversationStore;
   summaries: ConversationSummaryStore;
   summarize: SummarizeFn;
@@ -134,10 +137,18 @@ export async function runChat(input: ChatTurnInput): Promise<ChatTurnResult> {
     window: verbatim,
     message: input.message,
   });
-  const strategyInput = sources.input;
   const result = await runWithTimeout(
     () =>
-      runWithMemoryTurn(input.userId, () => input.strategy.run(strategyInput)),
+      runWithMemoryTurn(input.userId, () =>
+        input.graph.run({
+          memories: hits,
+          summary: summaryText,
+          window: verbatim,
+          message: input.message,
+          strategy: input.strategy,
+          reflect: input.reflect ?? false,
+        }),
+      ),
     input.timeoutMs,
   );
 
@@ -163,7 +174,11 @@ export async function runChat(input: ChatTurnInput): Promise<ChatTurnResult> {
     pendingSummary === null
       ? result.trace
       : [
-          { type: "summarize" as const, content: pendingSummary.summary },
+          {
+            type: "summarize" as const,
+            content: pendingSummary.summary,
+            node: "context" as const,
+          },
           ...result.trace,
         ];
 

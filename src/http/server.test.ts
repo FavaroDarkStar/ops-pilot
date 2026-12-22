@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 
 import { createRegistry, resolveStrategy } from "../agents/index.js";
+import type { RouterFn } from "../agents/production-graph.js";
 import { buildContext } from "../context/context-builder.js";
 import { estimateTokens } from "../context/tokens.js";
 import type { SummarizeFn, SummarizeInput } from "../context/summarizer.js";
@@ -130,7 +131,13 @@ type TestChatDeps = Omit<
   memories?: MemoryStore;
   summaries?: MemoryConversationSummaryStore;
   summarize?: SummarizeFn;
+  router?: RouterFn;
 };
+
+const defaultTestRouter: RouterFn = async () => ({
+  route: "react",
+  reason: "teste",
+});
 
 async function withServer(
   deps: TestChatDeps,
@@ -145,12 +152,14 @@ async function withServer(
   const memories = deps.memories ?? new FakeMemoryStore();
   const summaries = deps.summaries ?? new MemoryConversationSummaryStore();
   const summarize = deps.summarize ?? fakeSummarizer().summarize;
+  const router = deps.router ?? defaultTestRouter;
   const app = createApp({
     ...deps,
     conversations,
     memories,
     summaries,
     summarize,
+    router,
   });
   const server = app.listen(0);
   await new Promise<void>((resolve, reject) => {
@@ -261,7 +270,7 @@ test("US1: reflect true runs withReflection and adds critic cost", async () => {
       });
       assert.equal(status, 200);
       assert.equal(json.answer, "base");
-      assert.equal(metricsOf(json).llmCalls, 2);
+      assert.equal(metricsOf(json).llmCalls, 3);
       const trace = json.trace as Array<{ type: string }>;
       assert.ok(trace.some((event) => event.type === "critique"));
     },
@@ -309,7 +318,7 @@ test("US2: unknown strategy returns 422 without running", async () => {
   });
 });
 
-test("US2: omitted strategy and reflect default to react without reflection", async () => {
+test("US2: omitted strategy uses the router and omitted reflect stays without reflection", async () => {
   const react = fakeStrategy({ answer: "default-react" });
   await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
     const { status, json } = await postChat(baseUrl, { message: "oi" });
@@ -350,16 +359,16 @@ test("US3: fast fake returns 200 under timeout", async () => {
   );
 });
 
-test("US4: custom registry key works without changing the route", async () => {
+test("US4: custom registry key outside production routes returns 422", async () => {
   const echo = fakeStrategy({ name: "echo", answer: "custom" });
   await withServer({ registry: createRegistry({ echo }) }, async (baseUrl) => {
     const { status, json } = await postChat(baseUrl, {
       message: "ping",
       strategy: "echo",
     });
-    assert.equal(status, 200);
-    assert.equal(json.answer, "custom");
-    assert.deepEqual(echo.calls, ["ping"]);
+    assert.equal(status, 422);
+    assert.equal(json.error, "unknown_strategy");
+    assert.deepEqual(echo.calls, []);
   });
 });
 
@@ -863,7 +872,7 @@ test("011 US1: POST /chat without usage reports promptTokens 0 and keeps prior m
     const { status, json } = await postChat(baseUrl, { message: "oi" });
     assert.equal(status, 200);
     assert.equal(metricsOf(json).promptTokens, 0);
-    assert.equal(metricsOf(json).llmCalls, 2);
+    assert.equal(metricsOf(json).llmCalls, 3);
     assert.equal(typeof metricsOf(json).latencyMs, "number");
     assert.equal(metricsOf(json).historyMessages, 0);
   });
@@ -1582,4 +1591,192 @@ test("013 US4: 400 / 404 / 422 do not run the strategy", async () => {
     assert.equal(unknown.status, 422);
     assert.deepEqual(react.calls, []);
   });
+});
+
+test("014 US1: POST /chat with only message returns 200 from the production graph", async () => {
+  const react = fakeStrategy({ name: "react", answer: "via-grafo" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const { status, json } = await postChat(baseUrl, { message: "liste alertas ativos" });
+    assert.equal(status, 200);
+    assert.equal(json.answer, "via-grafo");
+    assert.ok(Array.isArray(json.trace));
+    assert.equal(typeof metricsOf(json).llmCalls, "number");
+    assert.deepEqual(react.calls, ["liste alertas ativos"]);
+  });
+});
+
+test("014 US2: POST /chat trace has one route event and node on every event", async () => {
+  const react = fakeStrategy({ name: "react", answer: "ok" });
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const { status, json } = await postChat(baseUrl, { message: "oi" });
+    assert.equal(status, 200);
+    const trace = json.trace as Array<{
+      type: string;
+      node?: string;
+      route?: string;
+      reason?: string;
+    }>;
+    const routeEvents = trace.filter((event) => event.type === "route");
+    assert.equal(routeEvents.length, 1);
+    assert.equal(routeEvents[0]?.node, "router");
+    assert.equal(routeEvents[0]?.route, "react");
+    assert.equal(routeEvents[0]?.reason, "teste");
+    assert.equal(trace.every((event) => typeof event.node === "string"), true);
+  });
+});
+
+test("014 US2: summarize event is stamped with node context", async () => {
+  const react = fakeStrategy({ answer: "turno" });
+  const conversations = new MemoryConversationStore();
+  const summaries = new MemoryConversationSummaryStore();
+  const conversationId = await conversations.create();
+  await seedMessages(conversations, conversationId, 16, "decisao: freeze");
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      conversations,
+      summaries,
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "continue",
+        conversationId,
+      });
+      assert.equal(status, 200);
+      const trace = json.trace as Array<{ type: string; node?: string }>;
+      const summarize = trace.find((event) => event.type === "summarize");
+      assert.ok(summarize);
+      assert.equal(summarize?.node, "context");
+    },
+  );
+});
+
+test("014 US3: explicit strategy overrides the router", async () => {
+  const react = fakeStrategy({ name: "react", answer: "from-react" });
+  const plan = fakeStrategy({ name: "plan-and-execute", answer: "from-plan" });
+  const router: RouterFn & { calls: number } = Object.assign(
+    async () => {
+      router.calls += 1;
+      return { route: "react" as const, reason: "nao deveria" };
+    },
+    { calls: 0 },
+  );
+  await withServer(
+    {
+      registry: createRegistry({ react, "plan-and-execute": plan }),
+      router,
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "abra incidente",
+        strategy: "plan-and-execute",
+      });
+      assert.equal(status, 200);
+      assert.equal(json.answer, "from-plan");
+      assert.equal(router.calls, 0);
+      assert.deepEqual(plan.calls.length, 1);
+      assert.deepEqual(react.calls, []);
+      const trace = json.trace as Array<{
+        type: string;
+        override?: boolean;
+        route?: string;
+        reason?: string;
+      }>;
+      const routeEvent = trace.find((event) => event.type === "route");
+      assert.equal(routeEvent?.override, true);
+      assert.equal(routeEvent?.route, "plan-and-execute");
+      assert.equal(routeEvent?.reason, "override do cliente");
+    },
+  );
+});
+
+test("014 US3: empty strategy returns 400", async () => {
+  const react = fakeStrategy();
+  await withServer({ registry: createRegistry({ react }) }, async (baseUrl) => {
+    const { status } = await postChat(baseUrl, { message: "oi", strategy: "" });
+    assert.equal(status, 400);
+    assert.deepEqual(react.calls, []);
+  });
+});
+
+test("014 US3: strategy reflect runs reflection without double wrap", async () => {
+  const react = fakeStrategy({ name: "react", answer: "refletido", llmCalls: 1 });
+  let critiques = 0;
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      reflectionOpts: {
+        critic: async () => {
+          critiques += 1;
+          return { approved: true, feedback: "ok" };
+        },
+      },
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "status",
+        strategy: "reflect",
+        reflect: true,
+      });
+      assert.equal(status, 200);
+      assert.equal(json.answer, "refletido");
+      assert.equal(critiques, 1);
+      const trace = json.trace as Array<{ type: string; node?: string }>;
+      assert.equal(trace.some((event) => event.node === "reflect"), true);
+    },
+  );
+});
+
+test("014 US4: invalid router output returns 500 invalid_route", async () => {
+  const react = fakeStrategy({ name: "react" });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      router: async () => ({ route: "react", reason: "   " }),
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, { message: "oi" });
+      assert.equal(status, 500);
+      assert.equal(json.error, "invalid_route");
+      assert.deepEqual(react.calls, []);
+    },
+  );
+});
+
+test("014 US4: automatic route adds router cost to metrics", async () => {
+  const react = fakeStrategy({
+    name: "react",
+    answer: "ok",
+    llmCalls: 1,
+    promptTokens: 10,
+  });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      router: async () => ({
+        route: "react",
+        reason: "consulta",
+        promptTokens: 5,
+      }),
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, { message: "oi" });
+      assert.equal(status, 200);
+      assert.equal(metricsOf(json).llmCalls, 2);
+      assert.equal(metricsOf(json).promptTokens, 15);
+      assert.equal(typeof metricsOf(json).latencyMs, "number");
+    },
+  );
+});
+
+test("014 US5: timeout still covers the graph run", async () => {
+  const slow = fakeStrategy({ delayMs: 80 });
+  await withServer(
+    { registry: createRegistry({ react: slow }), timeoutMs: 20 },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, { message: "oi" });
+      assert.equal(status, 504);
+      assert.equal(json.error, "timeout");
+    },
+  );
 });

@@ -35,7 +35,9 @@ O restante do sistema não precisa saber se por baixo está ReAct, Plan-and-Exec
 
 O trace é a trilha tipada da decisão:
 
-`thought` → `action` → `observation` → `plan` → `critique` → `answer`
+`route` → `thought` → `action` → `observation` → `plan` → `critique` → `answer`
+
+No `POST /chat`, todo evento leva `node` (`context`, `router`, `react`, `plan-and-execute`, `reflect` ou `response`).
 
 Eventos `action` carregam a tool e os argumentos. Métricas: `llmCalls` e `latencyMs`. Sem isso, uma resposta “bonita” pode esconder que o agente alterou o estado errado.
 
@@ -99,7 +101,8 @@ O gabarito olha o **estado do store**, não só o texto. `miss` = rodou e errou 
 { "message": "liste alertas ativos", "strategy": "react", "reflect": false }
 ```
 
-- `strategy` omitido → `react`
+- `strategy` omitido → o grafo de produção roteia (`react`, `plan-and-execute` ou `reflect`)
+- `strategy` presente → override; o evento `route` registra `override do cliente`
 - `reflect` omitido → `false`
 - `conversationId` e `userId` opcionais
 - com `userId`, depois da resposta o refletor destila fato durável da última mensagem e grava em segundo plano (pedido pontual e segredo não entram)
@@ -108,10 +111,11 @@ O gabarito olha o **estado do store**, não só o texto. `miss` = rodou e errou 
 - o prompt leva as 8 mensagens recentes por extenso; o que sai dessa janela vira resumo em lote de 8, persistido em `conversation_summaries` e reaparece no contexto com o evento `summarize`
 - `buildContext` monta o prompt de todas as estratégias com teto por seção (`CONTEXT_BUDGET_SUMMARY=200`, `CONTEXT_BUDGET_WINDOW=1200`, `CONTEXT_BUDGET_MEMORIES=300`); system e o pedido atual não são cortados
 - `400` body inválido (issues do Zod)
-- `422` estratégia fora do registry
+- `422` estratégia fora de `react` | `plan-and-execute` | `reflect`
+- o `trace` começa com o evento `route` (`node: "router"`) e cada evento traz `node`
 - `504` se a execução passar de 180s
 
-O registry (`src/agents/index.ts`) mapeia nome → estratégia. Estratégia nova = uma entrada no registry; a rota não muda. Testes de integração usam estratégia fake determinística, sem rede.
+O registry (`src/agents/index.ts`) mapeia nome → estratégia para arena e bench. O `POST /chat` percorre `src/agents/production-graph.ts`: contexto → roteador → uma estratégia → resposta. Testes de integração usam estratégia fake e router fake, sem rede.
 
 ## Como o projeto foi construído
 
@@ -247,7 +251,7 @@ Arena, bench e `POST /chat` em `npm run dev` usam o modelo real e precisam do `.
 
 ## Fora desta unidade
 
-Ainda não entram, e ficam para as unidades seguintes do material: orçamento de contexto, grafo de produção com roteador, observabilidade persistida, War Room e multiagentes.
+Ainda não entram, e ficam para as unidades seguintes do material: observabilidade persistida, War Room e multiagentes.
 
 ## Licença e uso
 

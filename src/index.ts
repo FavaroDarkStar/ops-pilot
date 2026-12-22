@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createRegistry } from "./agents/index.js";
+import { createLlmRouter } from "./agents/production-graph.js";
 import { createLlmSummarizer } from "./context/summarizer.js";
 import { ConfigError } from "./domain/errors.js";
 import { createApp, startServer } from "./http/server.js";
@@ -81,6 +82,7 @@ export async function main(): Promise<void> {
     memories,
     reflectionOpts: { modelFactory: createModel },
     distill: createLlmDistiller(createModel),
+    router: createLlmRouter(createModel),
   });
   const port = Number(process.env.PORT ?? 3000);
   startServer(app, port);

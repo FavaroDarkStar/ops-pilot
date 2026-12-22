@@ -6,16 +6,23 @@ import express, {
 } from "express";
 import { ZodError } from "zod";
 
+import { type StrategyRegistry } from "../agents/index.js";
 import {
-  resolveStrategy,
-  type StrategyRegistry,
-} from "../agents/index.js";
+  createLlmRouter,
+  createProductionGraph,
+  isProductionRoute,
+  type ProductionGraph,
+  type RouterFn,
+} from "../agents/production-graph.js";
 import {
   ChatTimeoutError,
   ConversationNotFoundError,
+  InvalidRouteDecisionError,
   UnknownStrategyError,
 } from "../domain/errors.js";
+import type { ReasoningStrategy } from "../domain/types.js";
 import type { SummarizeFn } from "../context/summarizer.js";
+import { createModel } from "../llm/factory.js";
 import type { DistillFn } from "../memory/learning-reflector.js";
 import type { MemoryStore } from "../memory/memory-store.js";
 import type { ConversationStore } from "../store/conversation-store.js";
@@ -36,6 +43,8 @@ export interface ChatAppDeps {
   timeoutMs?: number;
   reflectionOpts?: ReflectionOpts;
   distill?: DistillFn;
+  router?: RouterFn;
+  graph?: ProductionGraph;
 }
 
 function isInvalidJsonError(error: unknown): boolean {
@@ -46,9 +55,35 @@ function isInvalidJsonError(error: unknown): boolean {
   );
 }
 
+function missingStrategy(name: string): ReasoningStrategy {
+  return {
+    name,
+    async run() {
+      throw new UnknownStrategyError(name);
+    },
+  };
+}
+
+function graphFromDeps(deps: ChatAppDeps): ProductionGraph {
+  if (deps.graph) {
+    return deps.graph;
+  }
+  return createProductionGraph({
+    strategies: {
+      react: deps.registry.get("react") ?? missingStrategy("react"),
+      "plan-and-execute":
+        deps.registry.get("plan-and-execute") ??
+        missingStrategy("plan-and-execute"),
+    },
+    router: deps.router ?? createLlmRouter(createModel),
+    reflectionOpts: deps.reflectionOpts,
+  });
+}
+
 export function createApp(deps: ChatAppDeps): Express {
   const app = express();
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const graph = graphFromDeps(deps);
 
   app.use(express.json());
 
@@ -63,17 +98,17 @@ export function createApp(deps: ChatAppDeps): Express {
     }
 
     try {
-      const strategy = resolveStrategy(
-        deps.registry,
-        parsed.data.strategy,
-        parsed.data.reflect,
-        deps.reflectionOpts,
-      );
+      const strategy = parsed.data.strategy;
+      if (strategy !== undefined && !isProductionRoute(strategy)) {
+        throw new UnknownStrategyError(strategy);
+      }
       const result = await runChat({
         message: parsed.data.message,
         conversationId: parsed.data.conversationId,
         userId: parsed.data.userId,
         strategy,
+        reflect: parsed.data.reflect,
+        graph,
         conversations: deps.conversations,
         summaries: deps.summaries,
         summarize: deps.summarize,
@@ -131,6 +166,12 @@ export function createApp(deps: ChatAppDeps): Express {
       res.status(504).json({
         error: "timeout",
         message: error.message,
+      });
+      return;
+    }
+    if (error instanceof InvalidRouteDecisionError) {
+      res.status(500).json({
+        error: "invalid_route",
       });
       return;
     }

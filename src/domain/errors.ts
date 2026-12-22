@@ -81,3 +81,10 @@ export class MemoryNotFoundError extends Error {
     this.memoryId = memoryId;
   }
 }
+
+export class InvalidRouteDecisionError extends Error {
+  constructor(message = "Invalid route decision") {
+    super(message);
+    this.name = "InvalidRouteDecisionError";
+  }
+}

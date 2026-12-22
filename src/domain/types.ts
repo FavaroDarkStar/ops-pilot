@@ -10,7 +10,18 @@ export type TraceEventType =
   | "plan"
   | "critique"
   | "answer"
-  | "summarize";
+  | "summarize"
+  | "route";
+
+export type GraphNode =
+  | "context"
+  | "router"
+  | "react"
+  | "plan-and-execute"
+  | "reflect"
+  | "response";
+
+export type ProductionRoute = "react" | "plan-and-execute" | "reflect";
 
 export interface Service {
   name: string;
@@ -89,6 +100,10 @@ export interface TraceEvent {
   round?: number;
   approved?: boolean;
   timestampMs?: number;
+  node?: GraphNode;
+  route?: ProductionRoute;
+  reason?: string;
+  override?: boolean;
 }
 
 export interface ContextBreakdown {
