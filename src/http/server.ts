@@ -18,11 +18,12 @@ import {
   ChatTimeoutError,
   ConversationNotFoundError,
   InvalidRouteDecisionError,
+  ModelUnavailableError,
   UnknownStrategyError,
 } from "../domain/errors.js";
 import type { ReasoningStrategy } from "../domain/types.js";
 import type { SummarizeFn } from "../context/summarizer.js";
-import { createModel } from "../llm/factory.js";
+import { createModel } from "../llm/models.js";
 import type { DistillFn } from "../memory/learning-reflector.js";
 import type { MemoryStore } from "../memory/memory-store.js";
 import type { ConversationStore } from "../store/conversation-store.js";
@@ -172,6 +173,12 @@ export function createApp(deps: ChatAppDeps): Express {
     if (error instanceof InvalidRouteDecisionError) {
       res.status(500).json({
         error: "invalid_route",
+      });
+      return;
+    }
+    if (error instanceof ModelUnavailableError) {
+      res.status(503).json({
+        error: "model_unavailable",
       });
       return;
     }

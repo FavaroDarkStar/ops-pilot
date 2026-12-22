@@ -6,7 +6,7 @@ import { createLlmRouter } from "./agents/production-graph.js";
 import { createLlmSummarizer } from "./context/summarizer.js";
 import { ConfigError } from "./domain/errors.js";
 import { createApp, startServer } from "./http/server.js";
-import { createModel } from "./llm/factory.js";
+import { createModel } from "./llm/models.js";
 import { createLlmDistiller } from "./memory/learning-reflector.js";
 import { SqliteMemoryStore } from "./memory/memory-store.js";
 import { seedStore } from "./store/seed.js";
@@ -21,7 +21,7 @@ import { createForgetPreferenceTool } from "./tools/forget-preference.js";
 import { createTools } from "./tools/index.js";
 import { createRememberTool } from "./tools/remember.js";
 
-export { createModel } from "./llm/factory.js";
+export { createModel } from "./llm/models.js";
 export { ReactStrategy } from "./strategies/react.js";
 export { PlanExecuteStrategy } from "./strategies/plan-execute.js";
 export { createTools } from "./tools/index.js";
@@ -31,9 +31,13 @@ export { createRegistry, resolveStrategy } from "./agents/index.js";
 const DEFAULT_MAX_ITERATIONS = 10;
 
 export function assertLlmConfig(): void {
-  if (!process.env.OPENROUTER_API_KEY || !process.env.OPENROUTER_MODEL) {
+  if (
+    !process.env.OPENROUTER_API_KEY ||
+    !process.env.OPENROUTER_MODEL ||
+    !process.env.OPENROUTER_MODEL_FALLBACK
+  ) {
     throw new ConfigError(
-      "OPENROUTER_API_KEY and OPENROUTER_MODEL environment variables are required",
+      "OPENROUTER_API_KEY, OPENROUTER_MODEL and OPENROUTER_MODEL_FALLBACK environment variables are required",
     );
   }
 }

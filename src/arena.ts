@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { z } from "zod";
 
-import { createModel } from "./llm/factory.js";
+import { createModel } from "./llm/models.js";
 import { PlanExecuteStrategy } from "./strategies/plan-execute.js";
 import { ReactStrategy } from "./strategies/react.js";
 import { withReflection } from "./strategies/reflect.js";
@@ -171,6 +171,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
   if (!process.env.OPENROUTER_MODEL) {
     throw new ConfigError("OPENROUTER_MODEL environment variable is required");
+  }
+  if (!process.env.OPENROUTER_MODEL_FALLBACK) {
+    throw new ConfigError(
+      "OPENROUTER_MODEL_FALLBACK environment variable is required",
+    );
   }
 
   const store = await createStore();

@@ -1,12 +1,13 @@
-import type { ChatOpenAI } from "@langchain/openai";
 import { z } from "zod";
 
 import { promptTokensFromUsage } from "../context/tokens.js";
+import { ModelUnavailableError } from "../domain/errors.js";
 import type {
   ReasoningStrategy,
   StrategyResult,
   TraceEvent,
 } from "../domain/types.js";
+import type { ResilientChatModel } from "../llm/models.js";
 
 const CRITIQUE_PROMPT = [
   "Voce e um critico rigoroso de respostas de um agente de operacoes.",
@@ -34,7 +35,7 @@ export type CriticFn = (answer: string, trace: TraceEvent[]) => Promise<Critique
 export interface ReflectionOpts {
   maxReflections?: number;
   critic?: CriticFn;
-  modelFactory?: () => ChatOpenAI;
+  modelFactory?: () => ResilientChatModel;
 }
 
 export function observationsOf(trace: TraceEvent[]): string {
@@ -74,7 +75,7 @@ function structuredCritiqueParts(raw: unknown): {
 async function critique(
   input: string,
   result: StrategyResult,
-  modelFactory: () => ChatOpenAI,
+  modelFactory: () => ResilientChatModel,
 ): Promise<CritiqueResult> {
   const output = structuredCritiqueParts(
     await modelFactory()
@@ -93,7 +94,7 @@ async function critique(
   };
 }
 
-export function createLLMCritic(modelFactory: () => ChatOpenAI, originalInput: string): CriticFn {
+export function createLLMCritic(modelFactory: () => ResilientChatModel, originalInput: string): CriticFn {
   return async (answer, trace) => {
     try {
       const raw = await critique(originalInput, { answer, trace, metrics: { llmCalls: 0, latencyMs: 0 } }, modelFactory);
@@ -101,7 +102,10 @@ export function createLLMCritic(modelFactory: () => ChatOpenAI, originalInput: s
         ...verdictSchema.parse(raw),
         promptTokens: raw.promptTokens ?? 0,
       };
-    } catch {
+    } catch (error) {
+      if (error instanceof ModelUnavailableError) {
+        throw error;
+      }
       return { approved: true, feedback: "" };
     }
   };

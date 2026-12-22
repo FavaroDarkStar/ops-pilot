@@ -35,11 +35,11 @@ O restante do sistema não precisa saber se por baixo está ReAct, Plan-and-Exec
 
 O trace é a trilha tipada da decisão:
 
-`route` → `thought` → `action` → `observation` → `plan` → `critique` → `answer`
+`route` → `fallback` → `thought` → `action` → `observation` → `plan` → `critique` → `answer`
 
-No `POST /chat`, todo evento leva `node` (`context`, `router`, `react`, `plan-and-execute`, `reflect` ou `response`).
+No `POST /chat`, todo evento leva `node` (`context`, `router`, `react`, `plan-and-execute`, `reflect` ou `response`). Se a reserva atender, o trace inclui `fallback`.
 
-Eventos `action` carregam a tool e os argumentos. Métricas: `llmCalls` e `latencyMs`. Sem isso, uma resposta “bonita” pode esconder que o agente alterou o estado errado.
+Eventos `action` carregam a tool e os argumentos. Métricas: `llmCalls`, `latencyMs` e `modelUsed`. Sem isso, uma resposta “bonita” pode esconder que o agente alterou o estado errado. Falha total dos modelos devolve `503`.
 
 ### ReAct (Reason + Act)
 
@@ -155,13 +155,14 @@ Durante o desenvolvimento, um desvio importante apareceu na arena: o parse só l
 HTTP (src/http) ─┐
 Arena / Bench  ──┼→ registry / estratégia → tools → store
                  │         ↑
-                 │    llm/factory (OpenRouter)
+                 │    llm/models (OpenRouter, retry + fallback)
                  └→ trace + metrics
 ```
 
 ```text
 src/
-├── llm/factory.ts          createModel() — OpenRouter, temperature 0
+├── llm/models.ts           createModel() — OpenRouter, retry no principal e na reserva, fallback
+├── llm/factory.ts          reexporta createModel()
 ├── context/tokens.ts       estimateTokens (chars/4) + usage real de prompt
 ├── context/prune.ts        janela recente de 8 + lote de resumo
 ├── context/summarizer.ts   resumo ~150 tokens mesclado ao anterior
@@ -199,7 +200,7 @@ npm install
 copy .env.example .env
 ```
 
-Preencha `OPENROUTER_API_KEY` e `OPENROUTER_MODEL` no `.env`. Não commite esse arquivo.
+Preencha `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` e `OPENROUTER_MODEL_FALLBACK` no `.env`. Não commite esse arquivo.
 
 ```bash
 npm run seed

@@ -1,7 +1,7 @@
-import type { ChatOpenAI } from "@langchain/openai";
 import { z } from "zod";
 
 import type { LearningDecision } from "../domain/types.js";
+import type { ResilientChatModel } from "../llm/models.js";
 
 import { DEDUP_MIN_SCORE, type MemoryStore } from "./memory-store.js";
 import { looksLikeSecret } from "./secrets.js";
@@ -76,7 +76,7 @@ export async function waitForPendingLearning(): Promise<void> {
 }
 
 export function createLlmDistiller(
-  modelFactory: () => ChatOpenAI,
+  modelFactory: () => ResilientChatModel,
 ): DistillFn {
   return async (message: string) => {
     return modelFactory()

@@ -1,8 +1,6 @@
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { GraphRecursionError } from "@langchain/langgraph";
 import { createReactAgent } from "@langchain/langgraph/prebuilt";
-import type { ChatOpenAI } from "@langchain/openai";
-
 import { sumPromptTokens } from "../context/tokens.js";
 import type { ReasoningStrategy, StrategyResult } from "../domain/types.js";
 import {
@@ -11,17 +9,17 @@ import {
   lastText,
 } from "../trace/builder.js";
 
-import { createModel } from "../llm/factory.js";
+import { createModel, type ResilientChatModel } from "../llm/models.js";
 
 interface ReactStrategyOptions {
-  modelFactory?: () => ChatOpenAI;
+  modelFactory?: () => ResilientChatModel;
   tools: StructuredToolInterface[];
   maxIterations: number;
 }
 
 export class ReactStrategy implements ReasoningStrategy {
   readonly name = "react";
-  private readonly modelFactory: () => ChatOpenAI;
+  private readonly modelFactory: () => ResilientChatModel;
   private readonly tools: StructuredToolInterface[];
   private readonly maxIterations: number;
 
@@ -34,7 +32,7 @@ export class ReactStrategy implements ReasoningStrategy {
   async run(input: string): Promise<StrategyResult> {
     const started = Date.now();
     const agent = createReactAgent({
-      llm: this.modelFactory(),
+      llm: this.modelFactory() as never,
       tools: this.tools,
     });
 

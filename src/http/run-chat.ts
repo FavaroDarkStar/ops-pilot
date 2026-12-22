@@ -7,7 +7,13 @@ import {
 import { parseSummaryOutput, type SummarizeFn } from "../context/summarizer.js";
 import { estimateTokens } from "../context/tokens.js";
 import type { ProductionGraph } from "../agents/production-graph.js";
-import { ChatTimeoutError } from "../domain/errors.js";
+import { ChatTimeoutError, ModelUnavailableError } from "../domain/errors.js";
+import { defaultModelUsed } from "../llm/models.js";
+import {
+  currentModelTurn,
+  runWithModelTurn,
+  setCurrentModelNode,
+} from "../llm/turn-context.js";
 import type {
   ChatMetrics,
   ConversationMessage,
@@ -93,108 +99,139 @@ async function summarizeBatch(input: {
       coveredCount: input.coveredCount + PRUNE_BATCH,
       updatedAt: new Date(),
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof ModelUnavailableError) {
+      throw error;
+    }
     return null;
   }
+}
+
+function withFallbackEvent(trace: TraceEvent[]): TraceEvent[] {
+  const usage = currentModelTurn();
+  if (!usage?.fallbackUsed) {
+    return trace;
+  }
+  const event: TraceEvent = {
+    type: "fallback",
+    content: `${usage.primaryId} → ${usage.fallbackId}`,
+    node: usage.fallbackNode ?? "react",
+    from: usage.primaryId,
+    to: usage.fallbackId,
+  };
+  const routeIndex = trace.findIndex((item) => item.type === "route");
+  if (routeIndex >= 0) {
+    return [
+      ...trace.slice(0, routeIndex + 1),
+      event,
+      ...trace.slice(routeIndex + 1),
+    ];
+  }
+  return [event, ...trace];
 }
 
 export async function runChat(input: ChatTurnInput): Promise<ChatTurnResult> {
   const conversationId =
     input.conversationId ?? (await input.conversations.create());
 
-  const messages = await input.conversations.listMessages(conversationId);
-  const stored = await input.summaries.get(conversationId);
-  const coveredCount = stored?.coveredCount ?? 0;
-  const window = selectHistoryWindow(messages, coveredCount);
+  return runWithModelTurn(async () => {
+    const messages = await input.conversations.listMessages(conversationId);
+    const stored = await input.summaries.get(conversationId);
+    const coveredCount = stored?.coveredCount ?? 0;
+    const window = selectHistoryWindow(messages, coveredCount);
 
-  let summaryText = stored?.summary ?? null;
-  let pendingSummary: ConversationSummary | null = null;
-  let verbatim = window.verbatim;
+    let summaryText = stored?.summary ?? null;
+    let pendingSummary: ConversationSummary | null = null;
+    let verbatim = window.verbatim;
 
-  if (window.batch !== null) {
-    pendingSummary = await summarizeBatch({
-      conversationId,
-      previousSummary: summaryText,
-      batch: window.batch,
-      coveredCount,
-      summarize: input.summarize,
-    });
-    if (pendingSummary !== null) {
-      summaryText = pendingSummary.summary;
-      verbatim = [...window.overflow, ...window.recent];
-    } else {
-      verbatim = [...window.overflow, ...window.batch, ...window.recent];
+    if (window.batch !== null) {
+      setCurrentModelNode("context");
+      pendingSummary = await summarizeBatch({
+        conversationId,
+        previousSummary: summaryText,
+        batch: window.batch,
+        coveredCount,
+        summarize: input.summarize,
+      });
+      if (pendingSummary !== null) {
+        summaryText = pendingSummary.summary;
+        verbatim = [...window.overflow, ...window.recent];
+      } else {
+        verbatim = [...window.overflow, ...window.batch, ...window.recent];
+      }
     }
-  }
 
-  const hits =
-    input.userId === undefined
-      ? []
-      : await input.memories.recall(input.userId, input.message);
-  const sources = buildContext({
-    memories: hits,
-    summary: summaryText,
-    window: verbatim,
-    message: input.message,
-  });
-  const result = await runWithTimeout(
-    () =>
-      runWithMemoryTurn(input.userId, () =>
-        input.graph.run({
-          memories: hits,
-          summary: summaryText,
-          window: verbatim,
-          message: input.message,
-          strategy: input.strategy,
-          reflect: input.reflect ?? false,
-        }),
-      ),
-    input.timeoutMs,
-  );
-
-  await input.conversations.append(conversationId, "user", input.message);
-  await input.conversations.append(conversationId, "assistant", result.answer);
-
-  if (pendingSummary !== null) {
-    await input.summaries.upsert(pendingSummary);
-  }
-
-  if (input.userId !== undefined && input.distill !== undefined) {
-    scheduleLearning(
-      learnFromTurn({
-        userId: input.userId,
-        message: input.message,
-        memories: input.memories,
-        distill: input.distill,
-      }),
+    const hits =
+      input.userId === undefined
+        ? []
+        : await input.memories.recall(input.userId, input.message);
+    const sources = buildContext({
+      memories: hits,
+      summary: summaryText,
+      window: verbatim,
+      message: input.message,
+    });
+    const result = await runWithTimeout(
+      () =>
+        runWithMemoryTurn(input.userId, () =>
+          input.graph.run({
+            memories: hits,
+            summary: summaryText,
+            window: verbatim,
+            message: input.message,
+            strategy: input.strategy,
+            reflect: input.reflect ?? false,
+          }),
+        ),
+      input.timeoutMs,
     );
-  }
 
-  const trace =
-    pendingSummary === null
-      ? result.trace
-      : [
-          {
-            type: "summarize" as const,
-            content: pendingSummary.summary,
-            node: "context" as const,
-          },
-          ...result.trace,
-        ];
+    await input.conversations.append(conversationId, "user", input.message);
+    await input.conversations.append(conversationId, "assistant", result.answer);
 
-  return {
-    conversationId,
-    answer: result.answer,
-    trace,
-    metrics: {
-      ...result.metrics,
-      historyMessages: sources.historyMessages,
-      promptTokens: result.metrics.promptTokens ?? 0,
-      contextBreakdown: {
-        currentMessage: estimateTokens(sources.currentMessage),
-        history: estimateTokens(sources.history),
-        memories: estimateTokens(sources.memories),
+    if (pendingSummary !== null) {
+      await input.summaries.upsert(pendingSummary);
+    }
+
+    if (input.userId !== undefined && input.distill !== undefined) {
+      scheduleLearning(
+        learnFromTurn({
+          userId: input.userId,
+          message: input.message,
+          memories: input.memories,
+          distill: input.distill,
+        }),
+      );
+    }
+
+    const trace = withFallbackEvent(
+      pendingSummary === null
+        ? result.trace
+        : [
+            {
+              type: "summarize" as const,
+              content: pendingSummary.summary,
+              node: "context" as const,
+            },
+            ...result.trace,
+          ],
+    );
+
+    return {
+      conversationId,
+      answer: result.answer,
+      trace,
+      metrics: {
+        ...result.metrics,
+        historyMessages: sources.historyMessages,
+        promptTokens: result.metrics.promptTokens ?? 0,
+        modelUsed: defaultModelUsed(),
+        contextBreakdown: {
+          currentMessage: estimateTokens(sources.currentMessage),
+          history: estimateTokens(sources.history),
+          memories: estimateTokens(sources.memories),
+        },
       },
-    },
-  };
+    };
+  });
 }

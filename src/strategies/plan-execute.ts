@@ -2,14 +2,14 @@ import { AIMessage } from "@langchain/core/messages";
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
 import { createReactAgent } from "@langchain/langgraph/prebuilt";
-import type { ChatOpenAI } from "@langchain/openai";
 import { z } from "zod";
 
 import { promptTokensFromUsage, sumPromptTokens } from "../context/tokens.js";
 import type { ReasoningStrategy, StrategyResult, TraceEvent } from "../domain/types.js";
 import { buildPlanExecuteTrace } from "../trace/builder.js";
 
-import { createModel } from "../llm/factory.js";
+import { createModel, type ResilientChatModel } from "../llm/models.js";
+import { ModelUnavailableError } from "../domain/errors.js";
 
 const MAX_STEPS = 8;
 
@@ -131,7 +131,7 @@ function toolTrace(messages: unknown[]): TraceEvent[] {
 }
 
 interface PlanExecuteOptions {
-  modelFactory?: () => ChatOpenAI;
+  modelFactory?: () => ResilientChatModel;
   tools: StructuredToolInterface[];
   maxIterations: number;
   enableReplanner?: boolean;
@@ -139,7 +139,7 @@ interface PlanExecuteOptions {
 
 export class PlanExecuteStrategy implements ReasoningStrategy {
   readonly name = "plan-and-execute";
-  private readonly modelFactory: () => ChatOpenAI;
+  private readonly modelFactory: () => ResilientChatModel;
   private readonly tools: StructuredToolInterface[];
   private readonly maxIterations: number;
   private readonly enableReplanner: boolean;
@@ -174,7 +174,10 @@ export class PlanExecuteStrategy implements ReasoningStrategy {
           .steps.map((step) => step.trim())
           .filter(Boolean)
           .slice(0, stepLimit);
-      } catch {
+      } catch (error) {
+        if (error instanceof ModelUnavailableError) {
+          throw error;
+        }
         steps = [`Execute o pedido com as tools disponíveis: ${state.input}`];
       }
       if (steps.length === 0) {
@@ -193,7 +196,10 @@ export class PlanExecuteStrategy implements ReasoningStrategy {
         return {};
       }
       const [currentStep, ...remaining] = state.plan;
-      const agent = createReactAgent({ llm: this.modelFactory(), tools: this.tools });
+      const agent = createReactAgent({
+        llm: this.modelFactory() as never,
+        tools: this.tools,
+      });
       const result = await agent.invoke(
         {
           messages: [
@@ -247,7 +253,10 @@ export class PlanExecuteStrategy implements ReasoningStrategy {
         );
         promptTokens = raw.promptTokens;
         decision = replanSchema.parse(raw.parsed);
-      } catch {
+      } catch (error) {
+        if (error instanceof ModelUnavailableError) {
+          throw error;
+        }
         const answer = finishFromDone(state);
         return {
           answer,

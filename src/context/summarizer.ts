@@ -1,7 +1,8 @@
-import type { ChatOpenAI } from "@langchain/openai";
 import { z } from "zod";
 
 import type { ConversationMessage } from "../domain/types.js";
+import type { ResilientChatModel } from "../llm/models.js";
+import { setCurrentModelNode } from "../llm/turn-context.js";
 
 export const SUMMARIZER_PROMPT = `
 Comprima o trecho de conversa a seguir em no maximo 150 tokens, preservando obrigatoriamente: decisoes tomadas, fatos estabelecidos(nomes, datas, prazos,preferencias), incidentes abertos/resolvidos e pendencias abertas. Descarte cumprimentos e conversa social. Se houver um resumo anterior, incorpore. Responda só o resumo em topicos telegraficos
@@ -66,13 +67,14 @@ function contentToText(content: unknown): string {
 }
 
 export function createLlmSummarizer(
-  modelFactory: () => ChatOpenAI,
+  modelFactory: () => ResilientChatModel,
 ): SummarizeFn {
   return async (input: SummarizeInput) => {
-    const response = await modelFactory().invoke([
+    setCurrentModelNode("context");
+    const response = (await modelFactory().invoke([
       ["system", SUMMARIZER_PROMPT],
       ["user", buildUserPrompt(input)],
-    ]);
+    ])) as { content?: unknown };
     const summary = parseSummaryOutput(contentToText(response.content));
     if (summary === null) {
       throw new Error("summarizer returned empty summary");

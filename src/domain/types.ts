@@ -11,7 +11,8 @@ export type TraceEventType =
   | "critique"
   | "answer"
   | "summarize"
-  | "route";
+  | "route"
+  | "fallback";
 
 export type GraphNode =
   | "context"
@@ -104,6 +105,8 @@ export interface TraceEvent {
   route?: ProductionRoute;
   reason?: string;
   override?: boolean;
+  from?: string;
+  to?: string;
 }
 
 export interface ContextBreakdown {
@@ -122,6 +125,7 @@ export interface ChatMetrics extends ExecutionMetrics {
   historyMessages: number;
   promptTokens: number;
   contextBreakdown: ContextBreakdown;
+  modelUsed: string;
 }
 
 export interface StrategyResult {

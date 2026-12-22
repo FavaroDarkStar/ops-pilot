@@ -1,5 +1,4 @@
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
-import type { ChatOpenAI } from "@langchain/openai";
 import { z } from "zod";
 
 import {
@@ -7,7 +6,12 @@ import {
   type AssembledPrompt,
 } from "../context/context-builder.js";
 import { promptTokensFromUsage } from "../context/tokens.js";
-import { InvalidRouteDecisionError } from "../domain/errors.js";
+import {
+  InvalidRouteDecisionError,
+  ModelUnavailableError,
+} from "../domain/errors.js";
+import type { ResilientChatModel } from "../llm/models.js";
+import { setCurrentModelNode } from "../llm/turn-context.js";
 import type {
   ConversationMessage,
   GraphNode,
@@ -105,9 +109,12 @@ export function parseRouteDecision(value: unknown): z.infer<typeof routeDecision
   return parsed.data;
 }
 
-export function createLlmRouter(modelFactory: () => ChatOpenAI): RouterFn {
+export function createLlmRouter(
+  modelFactory: () => ResilientChatModel,
+): RouterFn {
   return async (input: string) => {
     try {
+      setCurrentModelNode("router");
       const model = modelFactory().withStructuredOutput(routeDecisionSchema, {
         includeRaw: true,
       });
@@ -120,6 +127,9 @@ export function createLlmRouter(modelFactory: () => ChatOpenAI): RouterFn {
       const decision = parseRouteDecision(output.parsed);
       return { ...decision, promptTokens: output.promptTokens };
     } catch (error) {
+      if (error instanceof ModelUnavailableError) {
+        throw error;
+      }
       if (error instanceof InvalidRouteDecisionError) {
         throw error;
       }
@@ -252,6 +262,7 @@ export function createProductionGraph(deps: ProductionGraphDeps): ProductionGrap
 
   const runRoute = (route: ProductionRoute) => {
     return async (state: typeof GraphState.State) => {
+      setCurrentModelNode(route);
       const strategy = strategyForRoute(route, deps, state.reflectFlag);
       const result = await strategy.run(assembledInput(state));
       return {

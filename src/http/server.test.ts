@@ -3,7 +3,13 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 
 import { createRegistry, resolveStrategy } from "../agents/index.js";
-import type { RouterFn } from "../agents/production-graph.js";
+import type { ProductionGraph, RouterFn } from "../agents/production-graph.js";
+import { ModelUnavailableError } from "../domain/errors.js";
+import {
+  createResilientModel,
+  type StructuredChatModel,
+} from "../llm/models.js";
+import { setCurrentModelNode } from "../llm/turn-context.js";
 import { buildContext } from "../context/context-builder.js";
 import { estimateTokens } from "../context/tokens.js";
 import type { SummarizeFn, SummarizeInput } from "../context/summarizer.js";
@@ -200,6 +206,7 @@ function metricsOf(json: Record<string, unknown>): {
   latencyMs: number;
   historyMessages: number;
   promptTokens: number;
+  modelUsed: string;
   contextBreakdown: {
     currentMessage: number;
     history: number;
@@ -211,11 +218,89 @@ function metricsOf(json: Record<string, unknown>): {
     latencyMs: number;
     historyMessages: number;
     promptTokens: number;
+    modelUsed: string;
     contextBreakdown: {
       currentMessage: number;
       history: number;
       memories: number;
     };
+  };
+}
+
+function fakeChatModel(options: {
+  failTimes?: number;
+  result?: unknown;
+}): StructuredChatModel & { calls: number } {
+  let remainingFails = options.failTimes ?? 0;
+  const chat: StructuredChatModel & { calls: number } = {
+    calls: 0,
+    async invoke() {
+      chat.calls += 1;
+      if (remainingFails > 0) {
+        remainingFails -= 1;
+        throw new Error("provider down");
+      }
+      return options.result ?? "ok";
+    },
+    withStructuredOutput() {
+      return chat;
+    },
+    bindTools() {
+      return chat;
+    },
+  };
+  return chat;
+}
+
+function resilientGraph(options: {
+  primaryFailTimes?: number;
+  fallbackFailTimes?: number;
+  answer?: string;
+  failTurn?: boolean;
+}): ProductionGraph {
+  const primary = fakeChatModel({
+    failTimes: options.primaryFailTimes ?? 0,
+    result: options.answer ?? "primary-answer",
+  });
+  const fallback = fakeChatModel({
+    failTimes: options.fallbackFailTimes ?? 0,
+    result: options.answer ?? "fallback-answer",
+  });
+  const model = createResilientModel({
+    primary,
+    fallback,
+    primaryId: "primary-model",
+    fallbackId: "fallback-model",
+  });
+  return {
+    async run(input) {
+      if (options.failTurn) {
+        setCurrentModelNode("react");
+        await model.invoke(input.message);
+      } else {
+        setCurrentModelNode("react");
+        await model.invoke(input.message);
+      }
+      const usageAnswer =
+        (options.primaryFailTimes ?? 0) >= 2
+          ? (options.answer ?? "fallback-answer")
+          : (options.answer ?? "primary-answer");
+      return {
+        answer: usageAnswer,
+        trace: [
+          {
+            type: "route",
+            content: "react — teste",
+            node: "router",
+            route: "react",
+            reason: "teste",
+            override: input.strategy !== undefined,
+          },
+          { type: "answer", content: usageAnswer, node: "react" },
+        ],
+        metrics: { llmCalls: 1, latencyMs: 1, promptTokens: 0 },
+      };
+    },
   };
 }
 
@@ -1777,6 +1862,170 @@ test("014 US5: timeout still covers the graph run", async () => {
       const { status, json } = await postChat(baseUrl, { message: "oi" });
       assert.equal(status, 504);
       assert.equal(json.error, "timeout");
+    },
+  );
+});
+
+test("015 US3: POST /chat 200 reports primary modelUsed without fallback event", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      graph: resilientGraph({ answer: "ok" }),
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "oi",
+        strategy: "react",
+      });
+      assert.equal(status, 200);
+      assert.equal(metricsOf(json).modelUsed, "primary-model");
+      const trace = json.trace as Array<{ type: string }>;
+      assert.equal(
+        trace.some((event) => event.type === "fallback"),
+        false,
+      );
+    },
+  );
+});
+
+test("015 US3: POST /chat records fallback event and reserve modelUsed", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      graph: resilientGraph({
+        primaryFailTimes: 2,
+        answer: "fallback-answer",
+      }),
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "oi",
+        strategy: "react",
+      });
+      assert.equal(status, 200);
+      assert.equal(metricsOf(json).modelUsed, "fallback-model");
+      const trace = json.trace as Array<{
+        type: string;
+        node?: string;
+        from?: string;
+        to?: string;
+      }>;
+      const fallback = trace.find((event) => event.type === "fallback");
+      assert.ok(fallback);
+      assert.equal(fallback?.node, "react");
+      assert.equal(fallback?.from, "primary-model");
+      assert.equal(fallback?.to, "fallback-model");
+    },
+  );
+});
+
+test("015 US3: primary retry success does not emit fallback", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      graph: resilientGraph({ primaryFailTimes: 1, answer: "retried" }),
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "oi",
+        strategy: "react",
+      });
+      assert.equal(status, 200);
+      assert.equal(metricsOf(json).modelUsed, "primary-model");
+      const trace = json.trace as Array<{ type: string }>;
+      assert.equal(
+        trace.some((event) => event.type === "fallback"),
+        false,
+      );
+    },
+  );
+});
+
+test("015 US3: summarizer fallback emits event while answer modelUsed stays primary", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const conversations = new MemoryConversationStore();
+  const conversationId = await conversations.create();
+  await seedMessages(conversations, conversationId, 16);
+  const primary = fakeChatModel({ failTimes: 0, result: "resumo primario" });
+  const fallback = fakeChatModel({ failTimes: 0, result: "resumo reserva" });
+  let summarizeCalls = 0;
+  const summarize: SummarizeFn = async () => {
+    summarizeCalls += 1;
+    setCurrentModelNode("context");
+    const model = createResilientModel({
+      primary: fakeChatModel({ failTimes: 2, result: "x" }),
+      fallback: fakeChatModel({ result: "resumo reserva" }),
+      primaryId: "primary-model",
+      fallbackId: "fallback-model",
+    });
+    return String(await model.invoke("batch"));
+  };
+  void primary;
+  void fallback;
+
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      conversations,
+      summarize,
+      graph: resilientGraph({ answer: "ok" }),
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "oi",
+        strategy: "react",
+        conversationId,
+      });
+      assert.equal(status, 200);
+      assert.ok(summarizeCalls >= 1);
+      assert.equal(metricsOf(json).modelUsed, "primary-model");
+      const trace = json.trace as Array<{ type: string; node?: string }>;
+      const fallbackEvent = trace.find((event) => event.type === "fallback");
+      assert.ok(fallbackEvent);
+      assert.equal(fallbackEvent?.node, "context");
+    },
+  );
+});
+
+test("015 US4: POST /chat returns 503 when both models fail and does not persist", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const conversations = new MemoryConversationStore();
+  const conversationId = await conversations.create();
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      conversations,
+      graph: {
+        async run() {
+          throw new ModelUnavailableError();
+        },
+      },
+    },
+    async (baseUrl, store) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "oi",
+        conversationId,
+      });
+      assert.equal(status, 503);
+      assert.equal(json.error, "model_unavailable");
+      assert.equal("answer" in json, false);
+      assert.equal((await store.listMessages(conversationId)).length, 0);
+    },
+  );
+});
+
+test("015 US4: timeout stays 504 and invalid body stays 400", async () => {
+  const slow = fakeStrategy({ delayMs: 80 });
+  await withServer(
+    { registry: createRegistry({ react: slow }), timeoutMs: 20 },
+    async (baseUrl) => {
+      const timedOut = await postChat(baseUrl, { message: "oi" });
+      assert.equal(timedOut.status, 504);
+      const invalid = await postChat(baseUrl, { message: "" });
+      assert.equal(invalid.status, 400);
     },
   );
 });
