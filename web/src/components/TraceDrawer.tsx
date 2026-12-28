@@ -74,9 +74,16 @@ export function TraceDrawer({ open, events, onClose }: TraceDrawerProps) {
                       : ""}
                   </div>
                 ) : null}
-                {event.node || event.route ? (
+                {event.node || event.route || event.from || event.to ? (
                   <div className="trace-meta">
-                    {[event.node, event.route, event.reason]
+                    {[
+                      event.node,
+                      event.route,
+                      event.reason,
+                      event.from && event.to
+                        ? `${event.from} → ${event.to}`
+                        : event.from || event.to,
+                    ]
                       .filter(Boolean)
                       .join(" · ")}
                   </div>

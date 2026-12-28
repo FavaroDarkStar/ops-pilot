@@ -105,7 +105,7 @@ O gabarito olha o **estado do store**, não só o texto. `miss` = rodou e errou 
 { "message": "liste alertas ativos", "strategy": "react", "reflect": false }
 ```
 
-- `strategy` omitido → o grafo de produção roteia (`react`, `plan-and-execute` ou `reflect`)
+- `strategy` omitido → o grafo de produção roteia (`react`, `plan-and-execute`, `reflect` ou `team`)
 - `strategy` presente → override; o evento `route` registra `override do cliente`
 - `reflect` omitido → `false`
 - `conversationId` e `userId` opcionais
@@ -117,7 +117,8 @@ O gabarito olha o **estado do store**, não só o texto. `miss` = rodou e errou 
 - o prompt leva as 8 mensagens recentes por extenso; o que sai dessa janela vira resumo em lote de 8, persistido em `conversation_summaries` e reaparece no contexto com o evento `summarize`
 - `buildContext` monta o prompt de todas as estratégias com teto por seção (`CONTEXT_BUDGET_SUMMARY=200`, `CONTEXT_BUDGET_WINDOW=1200`, `CONTEXT_BUDGET_MEMORIES=300`); system e o pedido atual não são cortados
 - `400` body inválido (issues do Zod)
-- `422` estratégia fora de `react` | `plan-and-execute` | `reflect`
+- `422` estratégia fora de `react` | `plan-and-execute` | `reflect` | `team`
+- rota `team`: supervisor coordena analista (só leitura), planejador (sem tools) e executor (incidentes com aprovação humana); teto de 8 handoffs; o trace ganha eventos `handoff` visíveis em **Ver raciocínio**
 - o `trace` começa com o evento `route` (`node: "router"`) e cada evento traz `node`
 - `504` se a execução passar de 180s
 
@@ -181,6 +182,7 @@ src/
 ├── context/context-builder.ts  prompt único com teto por seção
 ├── strategies/             react, plan-execute, reflect
 ├── agents/index.ts         registry nome → estratégia
+├── team/                   modo equipe (supervisor + blackboard + papéis)
 ├── tools/                  list_alerts, open_incident, resolve_incident, list_incidents, consultar_runbook, check_provider_status, remember, forget, forget_preference
 ├── memory/                 MemoryStore semântico + learning-reflector (fato durável após o turno)
 ├── store/                  OpsStore, conversas, resumos, RequestStore (`requests` / `trace_events`)

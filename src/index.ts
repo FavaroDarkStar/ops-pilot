@@ -18,6 +18,7 @@ import { SqliteRequestStore } from "./store/sqlite-request-store.js";
 import type { OpsStore } from "./store/store.js";
 import { PlanExecuteStrategy } from "./strategies/plan-execute.js";
 import { ReactStrategy } from "./strategies/react.js";
+import { createTeamGraph } from "./team/graph.js";
 import { createForgetTool } from "./tools/forget.js";
 import { createForgetPreferenceTool } from "./tools/forget-preference.js";
 import { createTools } from "./tools/index.js";
@@ -93,6 +94,10 @@ export async function main(): Promise<void> {
     reflectionOpts: { modelFactory: createModel },
     distill: createLlmDistiller(createModel),
     router: createLlmRouter(createModel),
+    team: createTeamGraph({
+      modelFactory: createModel,
+      tools,
+    }),
   });
   const port = Number(process.env.PORT ?? 3000);
   startServer(app, port);

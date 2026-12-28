@@ -8,6 +8,9 @@ export const traceEventSchema = z.object({
   node: z.string().optional(),
   route: z.string().optional(),
   reason: z.string().optional(),
+  from: z.string().optional(),
+  to: z.string().optional(),
+  brief: z.string().optional(),
 });
 
 export type TraceEventDto = z.infer<typeof traceEventSchema>;

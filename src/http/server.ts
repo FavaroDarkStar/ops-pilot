@@ -23,6 +23,7 @@ import {
   ConversationNotFoundError,
   IncompleteTraceEventError,
   InvalidRouteDecisionError,
+  InvalidSupervisorDecisionError,
   ModelUnavailableError,
   RequestNotFoundError,
   UnknownStrategyError,
@@ -71,6 +72,7 @@ export interface ChatAppDeps {
   distill?: DistillFn;
   router?: RouterFn;
   graph?: ProductionGraph;
+  team?: ReasoningStrategy;
   now?: () => number;
 }
 
@@ -104,6 +106,7 @@ function graphFromDeps(deps: ChatAppDeps): ProductionGraph {
     },
     router: deps.router ?? createLlmRouter(createModel),
     reflectionOpts: deps.reflectionOpts,
+    team: deps.team ?? deps.registry.get("team"),
   });
 }
 
@@ -577,6 +580,12 @@ export function createApp(deps: ChatAppDeps): Express {
       if (error instanceof InvalidRouteDecisionError) {
         await send(500, {
           error: "invalid_route",
+        });
+        return;
+      }
+      if (error instanceof InvalidSupervisorDecisionError) {
+        await send(500, {
+          error: "invalid_supervisor",
         });
         return;
       }

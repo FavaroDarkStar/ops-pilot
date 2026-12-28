@@ -12,6 +12,7 @@ const GRAPH_NODES = new Set<GraphNode>([
   "react",
   "plan-and-execute",
   "reflect",
+  "team",
   "response",
 ]);
 
@@ -27,6 +28,7 @@ const PRODUCTION_ROUTES = new Set<ProductionRoute>([
   "react",
   "plan-and-execute",
   "reflect",
+  "team",
 ]);
 
 export function routeOf(events: TraceEvent[]): ProductionRoute | null {

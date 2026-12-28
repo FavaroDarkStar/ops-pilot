@@ -273,3 +273,54 @@ test("US4: automatic route adds router llmCalls and promptTokens", async () => {
   assert.equal(result.metrics.llmCalls, 2);
   assert.equal(result.metrics.promptTokens, 7);
 });
+
+test("020 US4: router table includes team and the team node runs", async () => {
+  assert.match(ROUTER_SYSTEM_PROMPT, /Equipe: análise E plano E execução por papéis distintos/);
+  assert.match(ROUTER_SYSTEM_PROMPT, /team/);
+  assert.equal(routeDecisionSchema.safeParse({ route: "team", reason: "coordenar" }).success, true);
+
+  const team = fakeStrategy({ name: "team", answer: "from-team", llmCalls: 3 });
+  const react = fakeStrategy({ name: "react", answer: "from-react" });
+  const plan = fakeStrategy({ name: "plan-and-execute", answer: "from-plan" });
+  const graph = createProductionGraph({
+    strategies: { react, "plan-and-execute": plan },
+    router: fakeRouter("team", "coordenacao de papeis"),
+    team,
+  });
+  const result = await graph.run({ message: "analise e execute" });
+  assert.equal(result.answer, "from-team");
+  assert.deepEqual(team.calls.length, 1);
+  assert.deepEqual(react.calls, []);
+  const routeEvent = result.trace.find((event) => event.type === "route");
+  assert.equal(routeEvent?.route, "team");
+  assert.equal(
+    result.trace.filter((event) => event.type !== "route").every((event) => event.node === "team"),
+    true,
+  );
+});
+
+test("020 US4: reflect true does not wrap the team route", async () => {
+  let criticCalls = 0;
+  const team = fakeStrategy({ name: "team", answer: "from-team" });
+  const react = fakeStrategy({ name: "react", answer: "from-react" });
+  const plan = fakeStrategy({ name: "plan-and-execute", answer: "from-plan" });
+  const graph = createProductionGraph({
+    strategies: { react, "plan-and-execute": plan },
+    router: fakeRouter("react", "unused"),
+    team,
+    reflectionOpts: {
+      critic: async () => {
+        criticCalls += 1;
+        return { approved: true, feedback: "ok" };
+      },
+    },
+  });
+  const result = await graph.run({
+    message: "coordene",
+    strategy: "team",
+    reflect: true,
+  });
+  assert.equal(result.answer, "from-team");
+  assert.equal(criticCalls, 0);
+  assert.equal(result.trace.find((event) => event.type === "route")?.route, "team");
+});

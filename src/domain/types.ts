@@ -12,7 +12,8 @@ export type TraceEventType =
   | "answer"
   | "summarize"
   | "route"
-  | "fallback";
+  | "fallback"
+  | "handoff";
 
 export type GraphNode =
   | "context"
@@ -20,9 +21,14 @@ export type GraphNode =
   | "react"
   | "plan-and-execute"
   | "reflect"
+  | "team"
   | "response";
 
-export type ProductionRoute = "react" | "plan-and-execute" | "reflect";
+export type ProductionRoute = "react" | "plan-and-execute" | "reflect" | "team";
+
+export type TeamRole = "analista" | "planejador" | "executor";
+
+export type SupervisorNext = TeamRole | "done";
 
 export interface Service {
   name: string;
@@ -107,6 +113,7 @@ export interface TraceEvent {
   override?: boolean;
   from?: string;
   to?: string;
+  brief?: string;
 }
 
 export interface ContextBreakdown {

@@ -30,6 +30,7 @@ export const PRODUCTION_ROUTES = [
   "react",
   "plan-and-execute",
   "reflect",
+  "team",
 ] as const;
 
 export const OVERRIDE_REASON = "override do cliente";
@@ -46,7 +47,9 @@ export const ROUTER_SYSTEM_PROMPT = [
   "| Consulta ou ação única | react |",
   "| Vários passos ou ordem explícita | plan-and-execute |",
   "| Alto impacto, ação destrutiva ou conferência da resposta | reflect |",
+  "| Equipe: análise E plano E execução por papéis distintos no mesmo pedido | team |",
   "",
+  "Não escolha team para consulta pontual (liste alertas, um incidente, um runbook).",
   "Devolva route e reason. reason é uma frase curta.",
 ].join("\n");
 
@@ -65,6 +68,7 @@ export interface ProductionGraphDeps {
   strategies: ProductionGraphStrategies;
   router: RouterFn;
   reflectionOpts?: ReflectionOpts;
+  team?: ReasoningStrategy;
 }
 
 export interface ProductionGraphInput {
@@ -217,6 +221,12 @@ function strategyForRoute(
   deps: ProductionGraphDeps,
   reflect: boolean,
 ): ReasoningStrategy {
+  if (route === "team") {
+    if (!deps.team) {
+      throw new InvalidRouteDecisionError("team strategy is not configured");
+    }
+    return deps.team;
+  }
   if (route === "reflect") {
     return withReflection(deps.strategies.react, deps.reflectionOpts ?? {});
   }
@@ -300,6 +310,7 @@ export function createProductionGraph(deps: ProductionGraphDeps): ProductionGrap
     .addNode("react", runRoute("react"))
     .addNode("plan-and-execute", runRoute("plan-and-execute"))
     .addNode("reflect", runRoute("reflect"))
+    .addNode("team", runRoute("team"))
     .addNode("response", responseNode)
     .addEdge(START, "context")
     .addEdge("context", "router")
@@ -312,10 +323,12 @@ export function createProductionGraph(deps: ProductionGraphDeps): ProductionGrap
       react: "react",
       "plan-and-execute": "plan-and-execute",
       reflect: "reflect",
+      team: "team",
     })
     .addEdge("react", "response")
     .addEdge("plan-and-execute", "response")
     .addEdge("reflect", "response")
+    .addEdge("team", "response")
     .addEdge("response", END)
     .compile();
 

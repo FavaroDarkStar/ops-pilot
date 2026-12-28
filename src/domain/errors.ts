@@ -91,6 +91,13 @@ export class InvalidRouteDecisionError extends Error {
   }
 }
 
+export class InvalidSupervisorDecisionError extends Error {
+  constructor(message = "Invalid supervisor decision") {
+    super(message);
+    this.name = "InvalidSupervisorDecisionError";
+  }
+}
+
 export class ModelUnavailableError extends Error {
   constructor(message = "Model unavailable") {
     super(message);

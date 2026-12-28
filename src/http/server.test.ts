@@ -2841,3 +2841,25 @@ test("018 US3: deny pending approval", async () => {
     },
   );
 });
+
+test("020 US4: strategy team override uses the team graph", async () => {
+  const team = fakeStrategy({ name: "team", answer: "from-team" });
+  const react = fakeStrategy({ name: "react", answer: "from-react" });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      team,
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, {
+        message: "coordene analise e plano",
+        strategy: "team",
+      });
+      assert.equal(status, 200);
+      assert.equal(json.answer, "from-team");
+      const routeEvent = (json.trace as TraceEvent[]).find((event) => event.type === "route");
+      assert.equal(routeEvent?.route, "team");
+      assert.equal(routeEvent?.override, true);
+    },
+  );
+});
