@@ -276,7 +276,13 @@ O frontend estático é publicado pelo workflow `.github/workflows/deploy.yml` (
 2. URL do war room: `https://<owner>.github.io/<repo>/`  
    Neste repositório: [https://favarodarkstar.github.io/ops-pilot/](https://favarodarkstar.github.io/ops-pilot/).
 
-O Pages **não** sobe a API Express, o SQLite nem o `.env`. Chat de ponta a ponta no site publicado exige uma API acessível pelo navegador e CORS (`OPSPILOT_CORS_ORIGINS`) incluindo a origem `https://<owner>.github.io`.
+O Pages **não** sobe a API Express, o SQLite nem o `.env`. Para usar o chat no site publicado:
+
+1.  **Backend Local**: O servidor Node deve estar rodando na sua máquina (`npm run dev`).
+2.  **CORS**: O arquivo `.env` deve permitir a origem do Pages: `OPSPILOT_CORS_ORIGINS=https://favarodarkstar.github.io`.
+3.  **Conexão**: No War Room (Pages), clique no ícone de engrenagem (Configurações) e insira a URL da sua API. Se estiver rodando localmente e acessando via browser na mesma máquina, use `http://localhost:3000`.
+
+**Por que isso?** O GitHub Pages é um serviço de hospedagem estática. Ele serve os arquivos visuais (HTML/JS), mas não executa código de servidor nem acessa bancos de dados. O "cérebro" do OpsPilot (LangChain, ferramentas, chaves de API) permanece seguro na sua infraestrutura.
 
 ## Testes
 
