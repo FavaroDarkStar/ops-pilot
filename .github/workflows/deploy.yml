@@ -2,7 +2,7 @@ name: Deploy GitHub Pages
 
 on:
   push:
-    branches: [master]
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -26,25 +26,19 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Install and build war room
+      - name: Install and build
         working-directory: web
         env:
-          VITE_BASE: /${{ github.event.repository.name }}/opspilote/
+          VITE_BASE: /${{ github.event.repository.name }}/
         run: |
           npm ci
           npm run build
-
-      - name: Stage Pages artifact
-        run: |
-          mkdir -p staging/opspilote
-          cp -a web/dist/. staging/opspilote/
-          cp .github/pages-root.html staging/index.html
 
       - uses: actions/configure-pages@v5
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: staging
+          path: web/dist
 
   deploy:
     needs: build

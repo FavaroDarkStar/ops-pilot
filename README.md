@@ -266,16 +266,15 @@ Porta padrão: `3000` (ou `PORT`). Timeout da API: 180 segundos.
 npm run web:dev
 ```
 
-O Vite sobe em `http://localhost:5173/opspilote/`. A API continua em `npm run dev` (porta `3000`). Na engrenagem, a URL base da API padrão é `http://localhost:3000`.
+O Vite sobe em `http://localhost:5173/opspilot/`. A API continua em `npm run dev` (porta `3000`). Na engrenagem, a URL base da API padrão é `http://localhost:3000`.
 
 ## War room no GitHub Pages
 
-O frontend estático é publicado pelo workflow `.github/workflows/pages.yml` (`upload-pages-artifact` + `deploy-pages`) a cada push em `master` (ou *Run workflow*).
+O frontend estático é publicado pelo workflow `.github/workflows/deploy.yml` (`upload-pages-artifact` + `deploy-pages`) a cada push em `main`/`master` (ou *Run workflow*).
 
 1. No GitHub: **Settings → Pages → Source = GitHub Actions** (uma vez).
-2. URL do war room: `https://<owner>.github.io/<repo>/opspilote/`  
-   Neste repositório: [https://favarodarkstar.github.io/ops-pilot/opspilote/](https://favarodarkstar.github.io/ops-pilot/opspilote/).
-3. A raiz `https://<owner>.github.io/<repo>/` redireciona para `/opspilote/`.
+2. URL do war room: `https://<owner>.github.io/<repo>/`  
+   Neste repositório: [https://favarodarkstar.github.io/ops-pilot/](https://favarodarkstar.github.io/ops-pilot/).
 
 O Pages **não** sobe a API Express, o SQLite nem o `.env`. Chat de ponta a ponta no site publicado exige uma API acessível pelo navegador e CORS (`OPSPILOT_CORS_ORIGINS`) incluindo a origem `https://<owner>.github.io`.
 
