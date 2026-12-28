@@ -2,6 +2,7 @@ import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 
 import type { OpsStore } from "../store/store.js";
+import type { ToolApprovalGate } from "./tool-approval-gate.js";
 
 export const OPEN_INCIDENT_TOOL_NAME = "open_incident";
 
@@ -21,9 +22,19 @@ export const openIncidentSchema = z.object({
     ),
 });
 
-export function createOpenIncidentTool(store: OpsStore) {
+export function createOpenIncidentTool(
+  store: OpsStore,
+  gate?: ToolApprovalGate,
+) {
   return tool(
     async ({ title, service, severity }) => {
+      if (gate) {
+        await gate.beforeMutate(OPEN_INCIDENT_TOOL_NAME, {
+          title,
+          service,
+          severity,
+        });
+      }
       const incident = await store.createIncident({ title, service, severity });
       return [
         `Incident created successfully. ID: ${incident.id}`,

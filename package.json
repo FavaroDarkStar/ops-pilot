@@ -10,7 +10,10 @@
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "seed": "tsx src/scripts/seed.ts",
-    "mcp": "tsx --env-file=.env src/mcp/server.ts"
+    "mcp": "tsx --env-file=.env src/mcp/server.ts",
+    "web:dev": "npm run dev --prefix web",
+    "web:build": "npm run build --prefix web",
+    "web:preview": "npm run preview --prefix web"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",

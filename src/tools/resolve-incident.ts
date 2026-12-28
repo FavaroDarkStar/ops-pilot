@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { IncidentNotFoundError } from "../domain/errors.js";
 import type { OpsStore } from "../store/store.js";
+import type { ToolApprovalGate } from "./tool-approval-gate.js";
 
 export const RESOLVE_INCIDENT_TOOL_NAME = "resolve_incident";
 
@@ -21,9 +22,15 @@ export const resolveIncidentSchema = z.object({
     .describe("Resumo opcional da resolução (o que foi feito)"),
 });
 
-export function createResolveIncidentTool(store: OpsStore) {
+export function createResolveIncidentTool(
+  store: OpsStore,
+  gate?: ToolApprovalGate,
+) {
   return tool(
     async ({ id, summary }) => {
+      if (gate) {
+        await gate.beforeMutate(RESOLVE_INCIDENT_TOOL_NAME, { id, summary });
+      }
       try {
         const incident = await store.resolveIncident(id, summary);
         return [

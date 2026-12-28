@@ -67,5 +67,5 @@ speckit.specify → speckit.plan → speckit.tasks → speckit.implement
 ```
 
 <!-- SPECKIT START -->
-Plano vigente: `specs/017-request-stats/plan.md`.
+Plano vigente: `specs/018-war-room-web/plan.md`.
 <!-- SPECKIT END -->

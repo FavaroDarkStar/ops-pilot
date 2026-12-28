@@ -14,6 +14,11 @@ export const chatRequestSchema = z.object({
     .min(1)
     .refine((value) => value.trim().length > 0)
     .optional(),
+  grantedApprovalId: z
+    .string()
+    .min(1)
+    .refine((value) => value.trim().length > 0)
+    .optional(),
 });
 
 export type ChatRequest = z.infer<typeof chatRequestSchema>;

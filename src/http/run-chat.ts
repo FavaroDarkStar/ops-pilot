@@ -1,3 +1,7 @@
+import {
+  getApprovalTurnContext,
+  runWithApprovalTurnContext,
+} from "../domain/approval-context.js";
 import { buildContext } from "../context/context-builder.js";
 import {
   PRUNE_BATCH,
@@ -7,7 +11,11 @@ import {
 import { parseSummaryOutput, type SummarizeFn } from "../context/summarizer.js";
 import { estimateTokens } from "../context/tokens.js";
 import type { ProductionGraph } from "../agents/production-graph.js";
-import { ChatTimeoutError, ModelUnavailableError } from "../domain/errors.js";
+import {
+  ApprovalPendingError,
+  ChatTimeoutError,
+  ModelUnavailableError,
+} from "../domain/errors.js";
 import { defaultModelUsed } from "../llm/models.js";
 import {
   currentModelTurn,
@@ -35,9 +43,11 @@ import type { ConversationSummaryStore } from "../store/summary-store.js";
 export const HISTORY_WINDOW = RECENT_WINDOW;
 
 export interface ChatTurnInput {
+  requestId: string;
   message: string;
   conversationId?: string;
   userId?: string;
+  grantedApprovalId?: string;
   strategy?: ProductionRoute;
   reflect?: boolean;
   graph: ProductionGraph;
@@ -61,6 +71,7 @@ async function runWithTimeout(
   timeoutMs: number,
 ): Promise<StrategyResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let poll: ReturnType<typeof setInterval> | undefined;
   try {
     return await Promise.race([
       run(),
@@ -69,10 +80,21 @@ async function runWithTimeout(
           reject(new ChatTimeoutError(timeoutMs));
         }, timeoutMs);
       }),
+      new Promise<never>((_, reject) => {
+        poll = setInterval(() => {
+          const pending = getApprovalTurnContext()?.pendingError;
+          if (pending !== undefined) {
+            reject(pending);
+          }
+        }, 25);
+      }),
     ]);
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer);
+    }
+    if (poll !== undefined) {
+      clearInterval(poll);
     }
   }
 }
@@ -134,6 +156,22 @@ export async function runChat(input: ChatTurnInput): Promise<ChatTurnResult> {
   const conversationId =
     input.conversationId ?? (await input.conversations.create());
 
+  return runWithApprovalTurnContext(
+    {
+      requestId: input.requestId,
+      message: input.message,
+      conversationId,
+      userId: input.userId,
+      grantedApprovalId: input.grantedApprovalId,
+    },
+    () => runChatTurn(input, conversationId),
+  );
+}
+
+async function runChatTurn(
+  input: ChatTurnInput,
+  conversationId: string,
+): Promise<ChatTurnResult> {
   return runWithModelTurn(async () => {
     const messages = await input.conversations.listMessages(conversationId);
     const stored = await input.summaries.get(conversationId);
@@ -185,6 +223,18 @@ export async function runChat(input: ChatTurnInput): Promise<ChatTurnResult> {
         ),
       input.timeoutMs,
     );
+
+    const pendingError = getApprovalTurnContext()?.pendingError;
+    if (pendingError !== undefined) {
+      throw new ApprovalPendingError({
+        pendingApprovalId: pendingError.pendingApprovalId,
+        conversationId: pendingError.conversationId,
+        summary: pendingError.summary,
+        tool: pendingError.tool,
+        toolArgs: pendingError.toolArgs,
+        partialTrace: result.trace,
+      });
+    }
 
     await input.conversations.append(conversationId, "user", input.message);
     await input.conversations.append(conversationId, "assistant", result.answer);

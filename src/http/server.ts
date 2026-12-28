@@ -16,6 +16,9 @@ import {
   type RouterFn,
 } from "../agents/production-graph.js";
 import {
+  ApprovalAlreadyDecidedError,
+  ApprovalNotFoundError,
+  ApprovalPendingError,
   ChatTimeoutError,
   ConversationNotFoundError,
   IncompleteTraceEventError,
@@ -36,15 +39,21 @@ import type { MemoryStore } from "../memory/memory-store.js";
 import { logEvent } from "../obs/logger.js";
 import { aggregateStats, defaultSince, parseSince } from "../obs/stats.js";
 import type { ConversationStore } from "../store/conversation-store.js";
+import type { PendingApprovalStore } from "../store/pending-approval-store.js";
 import type { RequestStore } from "../store/request-store.js";
 import type { ConversationSummaryStore } from "../store/summary-store.js";
 import type { ReflectionOpts } from "../strategies/reflect.js";
 
 import {
+  approvalDecisionSchema,
+  approvalIdParamSchema,
+} from "./approval-schema.js";
+import {
   chatRequestSchema,
   requestIdParamSchema,
   statsQuerySchema,
 } from "./chat-schema.js";
+import { createCorsMiddleware } from "./cors.js";
 import { runChat } from "./run-chat.js";
 
 export const DEFAULT_TIMEOUT_MS = 180_000;
@@ -56,6 +65,7 @@ export interface ChatAppDeps {
   summarize: SummarizeFn;
   memories: MemoryStore;
   requests: RequestStore;
+  pendingApprovals?: PendingApprovalStore;
   timeoutMs?: number;
   reflectionOpts?: ReflectionOpts;
   distill?: DistillFn;
@@ -167,10 +177,27 @@ function logFinish(
   });
 }
 
+function emptyChatMetrics(): ChatMetrics {
+  return {
+    llmCalls: 0,
+    latencyMs: 0,
+    promptTokens: 0,
+    modelUsed: "",
+    historyMessages: 0,
+    contextBreakdown: {
+      currentMessage: 0,
+      history: 0,
+      memories: 0,
+    },
+  };
+}
+
 export function createApp(deps: ChatAppDeps): Express {
   const app = express();
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const graph = graphFromDeps(deps);
+
+  app.use(createCorsMiddleware());
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     const requestId = randomUUID();
@@ -221,9 +248,11 @@ export function createApp(deps: ChatAppDeps): Express {
         throw new UnknownStrategyError(strategy);
       }
       const result = await runChat({
+        requestId,
         message: parsed.data.message,
         conversationId: parsed.data.conversationId,
         userId: parsed.data.userId,
+        grantedApprovalId: parsed.data.grantedApprovalId,
         strategy,
         reflect: parsed.data.reflect,
         graph,
@@ -264,9 +293,154 @@ export function createApp(deps: ChatAppDeps): Express {
         metrics: result.metrics,
       });
     } catch (error) {
+      if (error instanceof ApprovalPendingError) {
+        try {
+          await persistRequest(deps.requests, {
+            requestId,
+            conversationId: error.conversationId,
+            status: 202,
+            metrics: null,
+            trace: error.partialTrace,
+          });
+        } catch {
+          // Mantém 202 mesmo se persistência falhar.
+        }
+        logFinish(requestId, 202, error.conversationId, null);
+        res.status(202).json({
+          requestId,
+          conversationId: error.conversationId,
+          pendingApprovalId: error.pendingApprovalId,
+          summary: error.summary,
+          tool: error.tool,
+          toolArgs: error.toolArgs,
+          trace: error.partialTrace,
+        });
+        return;
+      }
       next(error);
     }
   });
+
+  app.post(
+    "/approvals/:id/decide",
+    async (req: Request, res: Response, next: NextFunction) => {
+      const requestId = requestIdOf(res);
+      const params = approvalIdParamSchema.safeParse({ id: req.params.id });
+      if (!params.success) {
+        res.status(400).json({
+          error: "validation_error",
+          issues: params.error.issues,
+          requestId,
+        });
+        return;
+      }
+      const body = approvalDecisionSchema.safeParse(req.body);
+      if (!body.success) {
+        res.status(400).json({
+          error: "validation_error",
+          issues: body.error.issues,
+          requestId,
+        });
+        return;
+      }
+      if (deps.pendingApprovals === undefined) {
+        res.status(500).json({
+          error: "internal_error",
+          message: "Approval store not configured",
+          requestId,
+        });
+        return;
+      }
+
+      try {
+        const pending = await deps.pendingApprovals.get(params.data.id);
+        if (pending === null) {
+          throw new ApprovalNotFoundError(params.data.id);
+        }
+        if (pending.status !== "pending") {
+          throw new ApprovalAlreadyDecidedError(params.data.id);
+        }
+
+        if (body.data.decision === "deny") {
+          await deps.pendingApprovals.markDenied(params.data.id);
+          const answer =
+            "Ação negada pelo plantonista. A operação solicitada não foi executada.";
+          const trace: TraceEvent[] = [
+            { type: "answer", content: answer, node: "response" },
+          ];
+          await deps.conversations.append(
+            pending.conversationId,
+            "user",
+            pending.message,
+          );
+          await deps.conversations.append(
+            pending.conversationId,
+            "assistant",
+            answer,
+          );
+          try {
+            await persistRequest(deps.requests, {
+              requestId,
+              conversationId: pending.conversationId,
+              status: 200,
+              metrics: emptyChatMetrics(),
+              trace,
+            });
+          } catch {
+            // ignore
+          }
+          logFinish(requestId, 200, pending.conversationId, emptyChatMetrics());
+          res.status(200).json({
+            requestId,
+            conversationId: pending.conversationId,
+            answer,
+            trace,
+            metrics: emptyChatMetrics(),
+          });
+          return;
+        }
+
+        await deps.pendingApprovals.markApproved(params.data.id);
+        const result = await runChat({
+          requestId,
+          message: pending.message,
+          conversationId: pending.conversationId,
+          userId: pending.userId ?? undefined,
+          grantedApprovalId: pending.id,
+          graph,
+          conversations: deps.conversations,
+          summaries: deps.summaries,
+          summarize: deps.summarize,
+          memories: deps.memories,
+          timeoutMs,
+          distill: deps.distill,
+        });
+        try {
+          await persistRequest(deps.requests, {
+            requestId,
+            conversationId: result.conversationId,
+            status: 200,
+            metrics: result.metrics,
+            trace: result.trace,
+          });
+        } catch (persistError) {
+          next(persistError);
+          return;
+        }
+        logTrace(requestId, result.trace);
+        logFinish(requestId, 200, result.conversationId, result.metrics);
+        res.status(200).json({
+          requestId,
+          conversationId: result.conversationId,
+          answer: result.answer,
+          trace: result.trace,
+          metrics: result.metrics,
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
 
   app.get("/stats", async (req: Request, res: Response, next: NextFunction) => {
     const sinceQuery =
@@ -416,6 +590,20 @@ export function createApp(deps: ChatAppDeps): Express {
         res.status(404).json({
           error: "request_not_found",
           requestId: error.requestId,
+        });
+        return;
+      }
+      if (error instanceof ApprovalNotFoundError) {
+        await send(404, {
+          error: "approval_not_found",
+          pendingApprovalId: error.pendingApprovalId,
+        });
+        return;
+      }
+      if (error instanceof ApprovalAlreadyDecidedError) {
+        await send(409, {
+          error: "approval_already_decided",
+          pendingApprovalId: error.pendingApprovalId,
         });
         return;
       }

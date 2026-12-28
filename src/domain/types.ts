@@ -221,3 +221,32 @@ export interface RequestStats {
   byRoute: Record<string, StatsGroup>;
   byModel: Record<string, StatsGroup>;
 }
+
+export type PendingApprovalStatus =
+  | "pending"
+  | "approved"
+  | "denied"
+  | "consumed";
+
+export interface PendingApproval {
+  id: string;
+  conversationId: string;
+  message: string;
+  userId: string | null;
+  tool: string;
+  toolArgs: Record<string, unknown>;
+  summary: string;
+  status: PendingApprovalStatus;
+  requestId: string;
+  createdAt: Date;
+}
+
+export interface PendingApprovalCreate {
+  conversationId: string;
+  message: string;
+  userId: string | null;
+  tool: string;
+  toolArgs: Record<string, unknown>;
+  summary: string;
+  requestId: string;
+}

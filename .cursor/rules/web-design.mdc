@@ -1,0 +1,35 @@
+---
+description: Design de UI para web/ — hierarquia, espaçamento, estados, dark mode e a11y
+globs: web/**
+alwaysApply: false
+---
+
+# Design — frontend (`web/`)
+
+Espelho de `.github/instructions/design.instructions.md` para o Cursor. Se existir `web/DESIGN.md` ou `DESIGN.md` na raiz, siga os tokens de lá.
+
+## Hierarquia
+
+- Um `h1` por tela; não pule níveis de heading.
+- Ordem: contexto → crítico operacional → CTA primário → detalhes.
+- Uma ênfase dominante por região; secundários em estilo muted.
+
+## Escala de espaçamento (base 4px)
+
+Tokens: `--space-1` (4) … `--space-16` (64). Sem valores fora da escala. Gutter: `--space-4` mobile, `--space-6`/`--space-8` desktop.
+
+## Estados vazios
+
+Ícone decorativo (`aria-hidden`) + título + orientação + CTA quando couber; `role="status"`. Nunca painel em branco.
+
+## Estados de erro
+
+Validação (`aria-invalid`, `aria-describedby`); recuperável com retry; fatal com próximo passo. Substituir loading por erro; danger com ícone + texto.
+
+## Dark mode
+
+Tokens semânticos (`--color-bg`, `--color-surface`, `--color-text`, …); `prefers-color-scheme` + override do usuário; contraste em ambos os temas; `prefers-reduced-motion`.
+
+## Acessibilidade (WCAG 2.2 AA)
+
+Teclado completo, foco visível, labels, contraste 4.5:1 / 3:1, não só cor para severidade, `aria-live` em updates, modais com gerenciamento de foco, alvo ~44px em mobile.

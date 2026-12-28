@@ -1,3 +1,5 @@
+import type { TraceEvent } from "./types.js";
+
 export class IncidentNotFoundError extends Error {
   constructor(id: string) {
     super(`Incident not found: ${id}`);
@@ -110,5 +112,52 @@ export class IncompleteTraceEventError extends Error {
   constructor(message = "Trace event is missing a valid node") {
     super(message);
     this.name = "IncompleteTraceEventError";
+  }
+}
+
+export class ApprovalPendingError extends Error {
+  readonly pendingApprovalId: string;
+  readonly conversationId: string;
+  readonly summary: string;
+  readonly tool: string;
+  readonly toolArgs: Record<string, unknown>;
+  readonly partialTrace: TraceEvent[];
+
+  constructor(input: {
+    pendingApprovalId: string;
+    conversationId: string;
+    summary: string;
+    tool: string;
+    toolArgs: Record<string, unknown>;
+    partialTrace?: TraceEvent[];
+  }) {
+    super("Tool execution requires human approval");
+    this.name = "ApprovalPendingError";
+    this.pendingApprovalId = input.pendingApprovalId;
+    this.conversationId = input.conversationId;
+    this.summary = input.summary;
+    this.tool = input.tool;
+    this.toolArgs = input.toolArgs;
+    this.partialTrace = input.partialTrace ?? [];
+  }
+}
+
+export class ApprovalNotFoundError extends Error {
+  readonly pendingApprovalId: string;
+
+  constructor(pendingApprovalId: string) {
+    super(`Pending approval not found: ${pendingApprovalId}`);
+    this.name = "ApprovalNotFoundError";
+    this.pendingApprovalId = pendingApprovalId;
+  }
+}
+
+export class ApprovalAlreadyDecidedError extends Error {
+  readonly pendingApprovalId: string;
+
+  constructor(pendingApprovalId: string) {
+    super(`Pending approval already decided: ${pendingApprovalId}`);
+    this.name = "ApprovalAlreadyDecidedError";
+    this.pendingApprovalId = pendingApprovalId;
   }
 }

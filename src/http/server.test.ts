@@ -37,6 +37,9 @@ import type { RequestStore } from "../store/request-store.js";
 import type { CriticFn } from "../strategies/reflect.js";
 
 import { composeContextSources } from "./compose-input.js";
+import { getApprovalTurnContext } from "../domain/approval-context.js";
+import { ApprovalPendingError } from "../domain/errors.js";
+import { MemoryPendingApprovalStore } from "../store/pending-approval-store.js";
 import { createApp, type ChatAppDeps } from "./server.js";
 
 interface FakeStrategy extends ReasoningStrategy {
@@ -2715,6 +2718,126 @@ test("017 US5: GET /stats does not persist a new request", async () => {
       assert.equal(second.json.total, 1);
       const listed = await requests.listSince(0);
       assert.equal(listed.length, 1);
+    },
+  );
+});
+
+test("018 US5: CORS preflight for war room origin", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  await withServer(
+    { registry: createRegistry({ react }) },
+    async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/chat`, {
+        method: "OPTIONS",
+        headers: { Origin: "http://localhost:5173" },
+      });
+      assert.equal(response.status, 204);
+      assert.equal(
+        response.headers.get("access-control-allow-origin"),
+        "http://localhost:5173",
+      );
+    },
+  );
+});
+
+test("018 US3: POST /chat returns 202 when approval is pending", async () => {
+  const graph: ProductionGraph = {
+    async run() {
+      throw new ApprovalPendingError({
+        pendingApprovalId: "pending-1",
+        conversationId: "conv-pending",
+        summary: "Abrir incidente teste",
+        tool: "open_incident",
+        toolArgs: { title: "t", service: "payments", severity: "high" },
+      });
+    },
+  };
+  await withServer(
+    {
+      registry: createRegistry({ react: fakeStrategy() }),
+      graph,
+    },
+    async (baseUrl) => {
+      const { status, json } = await postChat(baseUrl, { message: "abra incidente" });
+      assert.equal(status, 202);
+      assert.equal(json.pendingApprovalId, "pending-1");
+      assert.equal(json.summary, "Abrir incidente teste");
+    },
+  );
+});
+
+test("018 US3: 202 is returned before a hanging graph times out", async () => {
+  const graph: ProductionGraph = {
+    async run() {
+      const ctx = getApprovalTurnContext();
+      if (ctx !== undefined) {
+        ctx.pendingError = new ApprovalPendingError({
+          pendingApprovalId: "pending-hang",
+          conversationId: ctx.conversationId,
+          summary: "Abrir incidente hang",
+          tool: "open_incident",
+          toolArgs: { title: "hang", service: "payments", severity: "high" },
+        });
+      }
+      await new Promise(() => {
+        // Never resolves — LangGraph would keep going after swallowing the tool error.
+      });
+      return {
+        answer: "late",
+        trace: [],
+        metrics: { llmCalls: 0, latencyMs: 0 },
+      };
+    },
+  };
+  await withServer(
+    {
+      registry: createRegistry({ react: fakeStrategy() }),
+      graph,
+      timeoutMs: 5_000,
+    },
+    async (baseUrl) => {
+      const started = Date.now();
+      const { status, json } = await postChat(baseUrl, { message: "abra incidente" });
+      assert.equal(status, 202);
+      assert.equal(json.pendingApprovalId, "pending-hang");
+      assert.ok(Date.now() - started < 2_000);
+    },
+  );
+});
+
+test("018 US3: deny pending approval", async () => {
+  const react = fakeStrategy({ answer: "ok" });
+  const pendingApprovals = new MemoryPendingApprovalStore();
+  const conversations = new MemoryConversationStore();
+  const conversationId = await conversations.create();
+  const created = await pendingApprovals.create({
+    conversationId,
+    message: "negar ação",
+    userId: null,
+    tool: "open_incident",
+    toolArgs: { title: "x", service: "auth", severity: "low" },
+    summary: "Abrir incidente x",
+    requestId: "req-deny",
+  });
+  await withServer(
+    {
+      registry: createRegistry({ react }),
+      pendingApprovals,
+      conversations,
+    },
+    async (baseUrl) => {
+      const response = await fetch(
+        `${baseUrl}/approvals/${created.id}/decide`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ decision: "deny" }),
+        },
+      );
+      const json = (await response.json()) as Record<string, unknown>;
+      assert.equal(response.status, 200);
+      assert.match(String(json.answer), /negada/i);
+      assert.equal(json.conversationId, conversationId);
     },
   );
 });
