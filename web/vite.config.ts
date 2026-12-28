@@ -3,7 +3,7 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [react()],
-  base: "/opspilote/",
+  base: process.env.VITE_BASE ?? "/opspilote/",
   server: {
     port: 5173,
   },

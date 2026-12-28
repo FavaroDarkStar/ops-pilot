@@ -152,6 +152,8 @@ Cada fatia deixa artefatos em `specs/`:
 | `015-model-resilience` | Retry no principal, modelo de reserva, `fallback` e `503` |
 | `016-persisted-trace-logs` | `requestId`, SQLite `requests` / `trace_events`, logs JSON e `GET /requests/:id` |
 | `017-request-stats` | `GET /stats?since=24h` com total, erros, tokens, custo `:free=0`, p50/p95, por rota e modelo |
+| `018-war-room-web` | War room em `web/` (chat, raciocínio, aprovação 202, CORS) |
+| `019-pages-web-deploy` | Deploy do `web/` no GitHub Pages (Actions oficiais + README) |
 
 A constitution (`specs/constitution.md` e `.specify/memory/constitution.md`) fixa: agente no centro, MVC, Zod na fronteira, erros de domínio, teste junto da lógica, sem segredo no Git, spec antes de código.
 
@@ -258,6 +260,25 @@ curl.exe -s "http://localhost:3000/stats?since=24h"
 
 Porta padrão: `3000` (ou `PORT`). Timeout da API: 180 segundos.
 
+## War room (local)
+
+```bash
+npm run web:dev
+```
+
+O Vite sobe em `http://localhost:5173/opspilote/`. A API continua em `npm run dev` (porta `3000`). Na engrenagem, a URL base da API padrão é `http://localhost:3000`.
+
+## War room no GitHub Pages
+
+O frontend estático é publicado pelo workflow `.github/workflows/pages.yml` (`upload-pages-artifact` + `deploy-pages`) a cada push em `master` (ou *Run workflow*).
+
+1. No GitHub: **Settings → Pages → Source = GitHub Actions** (uma vez).
+2. URL do war room: `https://<owner>.github.io/<repo>/opspilote/`  
+   Neste repositório: [https://favarodarkstar.github.io/ops-pilot/opspilote/](https://favarodarkstar.github.io/ops-pilot/opspilote/).
+3. A raiz `https://<owner>.github.io/<repo>/` redireciona para `/opspilote/`.
+
+O Pages **não** sobe a API Express, o SQLite nem o `.env`. Chat de ponta a ponta no site publicado exige uma API acessível pelo navegador e CORS (`OPSPILOT_CORS_ORIGINS`) incluindo a origem `https://<owner>.github.io`.
+
 ## Testes
 
 `npm test` cobre store SQLite (`:memory:`), tools, trace, parse da arena, decorator de reflexão, checks do bench, integração HTTP com estratégia fake e o servidor MCP (lista de tools + invocação in-memory). Esses testes não dependem de OpenRouter.
@@ -266,7 +287,7 @@ Arena, bench e `POST /chat` em `npm run dev` usam o modelo real e precisam do `.
 
 ## Fora desta unidade
 
-Ainda não entram, e ficam para as unidades seguintes do material: War Room e multiagentes.
+Ainda não entra, e fica para as unidades seguintes do material: multiagentes.
 
 ## Licença e uso
 
